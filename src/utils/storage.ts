@@ -45,6 +45,8 @@ const CAEMA_OPERATORS_BATCH2_SEEDED_V8_KEY = 'abs_wfm_caema_ops_batch2_seeded_v8
 const CAERN_OPERATORS_BATCH2_SEEDED_V9_KEY = 'abs_wfm_caern_ops_batch2_seeded_v9';
 const OPS_JORNADA_370_V10_KEY = 'abs_wfm_ops_jornada_370_v10';
 const OPERATORS_JORNADA_370_V10_KEY = 'abs_wfm_operators_jornada_370_v10';
+const CAERN_SAMARA_TRANSFER_V11_KEY = 'abs_wfm_caern_samara_transfer_v11';
+const CAERN_SAMARA_SHIFT_V12_KEY = 'abs_wfm_caern_samara_shift_v12';
 
 const SAMPLE_SEEDED_OPERATOR_IDS = new Set(['op-1', 'op-6', 'op-16', 'op-31', 'op-35']);
 
@@ -315,6 +317,42 @@ export function loadStoredOperators(): Operator[] {
           }
           localStorage.setItem(OPERATORS_JORNADA_370_V10_KEY, 'true');
         }
+        if (localStorage.getItem(CAERN_SAMARA_TRANSFER_V11_KEY) !== 'true') {
+          let transferred = false;
+          normalized = normalized.map((op: Operator) => {
+            if (
+              (op.operacaoId || 'caern') === 'caern' &&
+              op.nome.trim().toUpperCase() === 'SAMARA VITÓRIA RUFINO DOS SANTOS' &&
+              op.supervisor !== "MATHEUS D' ALMEIDA MARTINS"
+            ) {
+              transferred = true;
+              return { ...op, supervisor: "MATHEUS D' ALMEIDA MARTINS" };
+            }
+            return op;
+          });
+          if (transferred) {
+            saveStoredOperators(normalized);
+          }
+          localStorage.setItem(CAERN_SAMARA_TRANSFER_V11_KEY, 'true');
+        }
+        if (localStorage.getItem(CAERN_SAMARA_SHIFT_V12_KEY) !== 'true') {
+          let shiftUpdated = false;
+          normalized = normalized.map((op: Operator) => {
+            if (
+              (op.operacaoId || 'caern') === 'caern' &&
+              op.nome.trim().toUpperCase() === 'SAMARA VITÓRIA RUFINO DOS SANTOS' &&
+              (op.entrada !== '18:00:00' || op.saida !== '00:20:00')
+            ) {
+              shiftUpdated = true;
+              return { ...op, entrada: '18:00:00', saida: '00:20:00' };
+            }
+            return op;
+          });
+          if (shiftUpdated) {
+            saveStoredOperators(normalized);
+          }
+          localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
+        }
         return normalized;
       }
     }
@@ -327,6 +365,8 @@ export function loadStoredOperators(): Operator[] {
   localStorage.setItem(CAEMA_OPERATORS_BATCH2_SEEDED_V8_KEY, 'true');
   localStorage.setItem(CAERN_OPERATORS_BATCH2_SEEDED_V9_KEY, 'true');
   localStorage.setItem(OPERATORS_JORNADA_370_V10_KEY, 'true');
+  localStorage.setItem(CAERN_SAMARA_TRANSFER_V11_KEY, 'true');
+  localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
   return INITIAL_OPERATORS;
 }
 
@@ -527,6 +567,8 @@ export function resetToDefaults(): {
   localStorage.setItem(CAERN_OPERATORS_BATCH2_SEEDED_V9_KEY, 'true');
   localStorage.setItem(OPS_JORNADA_370_V10_KEY, 'true');
   localStorage.setItem(OPERATORS_JORNADA_370_V10_KEY, 'true');
+  localStorage.setItem(CAERN_SAMARA_TRANSFER_V11_KEY, 'true');
+  localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
   saveStoredOperations(initialOperations);
   saveStoredOperators(initialOps);
   saveStoredMonthlyDataByMonth(initialByMonth);
