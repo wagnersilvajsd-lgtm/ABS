@@ -1,4 +1,4 @@
-import { DayRecord, Operator, OperatorMonthlyData, StatusType } from '../types/abs';
+import { DayRecord, Operator, OperatorMonthlyData, PeriodFilterSelection, StatusType } from '../types/abs';
 
 export const MIN_YEAR = 2025;
 export const MAX_YEAR = 2030;
@@ -331,3 +331,200 @@ export function generateMonthDatasetForOperators(
 
   return dataset;
 }
+
+export interface PeriodDaySlot {
+  key: string; // 'YYYY-MM-DD'
+  monthKey: string; // 'YYYY-MM'
+  year: number;
+  month: number; // 1..12
+  dia: number; // 1..31
+  weekday: string; // 'Dom'..'Sáb'
+  isWeekend: boolean;
+  shortLabel: string; // '16/11'
+  fullLabel: string; // '16/11/2026'
+}
+
+export const MAX_CROSS_MONTH_DAYS = 120;
+
+export function toIsoDate(year: number, month: number, day: number): string {
+  const clampedYear = Math.max(MIN_YEAR, Math.min(MAX_YEAR, year));
+  const clampedMonth = Math.max(1, Math.min(12, month));
+  const maxDay = getDaysInMonth(clampedYear, clampedMonth);
+  const clampedDay = Math.max(1, Math.min(maxDay, day));
+  return `${clampedYear}-${String(clampedMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+export function parseIsoDate(iso: string | undefined): { year: number; month: number; day: number } | null {
+  if (!iso || typeof iso !== 'string') return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  if (year < MIN_YEAR || year > MAX_YEAR || month < 1 || month > 12) return null;
+  const maxDay = getDaysInMonth(year, month);
+  if (day < 1 || day > maxDay) return null;
+  return { year, month, day };
+}
+
+export function getSlotKey(monthKey: string, dia: number): string {
+  return `${monthKey}-${String(dia).padStart(2, '0')}`;
+}
+
+export function isCrossMonthPeriod(period: PeriodFilterSelection | null | undefined): boolean {
+  return Boolean(period && period.mode === 'cross-month' && period.startDate && period.endDate);
+}
+
+export function countDaysBetweenIsoDates(startIso: string, endIso: string): number {
+  const s = parseIsoDate(startIso);
+  const e = parseIsoDate(endIso);
+  if (!s || !e) return 0;
+  const startUtc = Date.UTC(s.year, s.month - 1, s.day);
+  const endUtc = Date.UTC(e.year, e.month - 1, e.day);
+  const minUtc = Math.min(startUtc, endUtc);
+  const maxUtc = Math.max(startUtc, endUtc);
+  return Math.floor((maxUtc - minUtc) / 86400000) + 1;
+}
+
+export function expandCrossMonthDates(
+  startIso: string,
+  endIso: string,
+  maxDays: number = MAX_CROSS_MONTH_DAYS
+): PeriodDaySlot[] {
+  const s = parseIsoDate(startIso);
+  const e = parseIsoDate(endIso);
+  if (!s || !e) return [];
+
+  let startUtc = Date.UTC(s.year, s.month - 1, s.day);
+  let endUtc = Date.UTC(e.year, e.month - 1, e.day);
+  if (startUtc > endUtc) {
+    const tmp = startUtc;
+    startUtc = endUtc;
+    endUtc = tmp;
+  }
+
+  const slots: PeriodDaySlot[] = [];
+  let cursor = startUtc;
+  let guard = 0;
+
+  while (cursor <= endUtc && guard < maxDays) {
+    const d = new Date(cursor);
+    const y = d.getUTCFullYear();
+    const m = d.getUTCMonth() + 1;
+    const day = d.getUTCDate();
+    if (y >= MIN_YEAR && y <= MAX_YEAR) {
+      const monthKey = formatMonthKey(y, m);
+      const dd = String(day).padStart(2, '0');
+      const mm = String(m).padStart(2, '0');
+      const weekday = WEEKDAYS_ABBR_REAL[d.getUTCDay()];
+      const isWeekend = d.getUTCDay() === 0 || d.getUTCDay() === 6;
+      slots.push({
+        key: `${monthKey}-${dd}`,
+        monthKey,
+        year: y,
+        month: m,
+        dia: day,
+        weekday,
+        isWeekend,
+        shortLabel: `${dd}/${mm}`,
+        fullLabel: `${dd}/${mm}/${y}`
+      });
+    }
+    cursor += 86400000;
+    guard++;
+  }
+
+  return slots;
+}
+
+export function expandPeriodSlots(
+  selectedMonthKey: string,
+  period: PeriodFilterSelection | null | undefined
+): PeriodDaySlot[] {
+  if (period && period.mode === 'cross-month' && period.startDate && period.endDate) {
+    return expandCrossMonthDates(period.startDate, period.endDate);
+  }
+
+  const { year, month } = parseMonthKey(selectedMonthKey);
+  const totalDays = getDaysInMonth(year, month);
+  const mm = String(month).padStart(2, '0');
+
+  const rawDays =
+    period && period.mode === 'single-month' && period.days && period.days.length > 0
+      ? Array.from(new Set(period.days.filter(d => d >= 1 && d <= totalDays))).sort((a, b) => a - b)
+      : Array.from({ length: totalDays }, (_, i) => i + 1);
+
+  return rawDays.map(dia => {
+    const dd = String(dia).padStart(2, '0');
+    return {
+      key: `${selectedMonthKey}-${dd}`,
+      monthKey: selectedMonthKey,
+      year,
+      month,
+      dia,
+      weekday: getWeekdayAbbr(year, month, dia),
+      isWeekend: isWeekendDate(year, month, dia),
+      shortLabel: `${dd}/${mm}`,
+      fullLabel: `${dd}/${mm}/${year}`
+    };
+  });
+}
+
+export function getCrossMonthCycleDates(
+  selectedMonthKey: string,
+  preset: 'cycle16' | 'cycle21' | 'prev16ToEnd' | 'startToMidNext'
+): { startDate: string; endDate: string } {
+  const { year, month } = parseMonthKey(selectedMonthKey);
+  const prevKey = getPrevMonthKey(selectedMonthKey);
+  const nextKey = getNextMonthKey(selectedMonthKey);
+  const totalDaysCurrent = getDaysInMonth(year, month);
+
+  if (preset === 'startToMidNext') {
+    if (nextKey) {
+      const nextParsed = parseMonthKey(nextKey);
+      return {
+        startDate: toIsoDate(year, month, 16),
+        endDate: toIsoDate(nextParsed.year, nextParsed.month, 15)
+      };
+    }
+    return {
+      startDate: toIsoDate(year, month, 16),
+      endDate: toIsoDate(year, month, totalDaysCurrent)
+    };
+  }
+
+  if (prevKey) {
+    const prevParsed = parseMonthKey(prevKey);
+    if (preset === 'cycle16') {
+      return {
+        startDate: toIsoDate(prevParsed.year, prevParsed.month, 16),
+        endDate: toIsoDate(year, month, 15)
+      };
+    }
+    if (preset === 'cycle21') {
+      return {
+        startDate: toIsoDate(prevParsed.year, prevParsed.month, 21),
+        endDate: toIsoDate(year, month, 20)
+      };
+    }
+    return {
+      startDate: toIsoDate(prevParsed.year, prevParsed.month, 16),
+      endDate: toIsoDate(year, month, totalDaysCurrent)
+    };
+  }
+
+  // Fallback at MIN_YEAR-01 boundary -> bridge into next month
+  if (nextKey) {
+    const nextParsed = parseMonthKey(nextKey);
+    return {
+      startDate: toIsoDate(year, month, 16),
+      endDate: toIsoDate(nextParsed.year, nextParsed.month, 15)
+    };
+  }
+
+  return {
+    startDate: toIsoDate(year, month, 1),
+    endDate: toIsoDate(year, month, totalDaysCurrent)
+  };
+}
+

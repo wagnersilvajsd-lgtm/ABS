@@ -3,11 +3,13 @@ import {
   OperatorMonthlyData,
   Operation,
   OperatorHistoryEvent,
-  TransferRequest
+  TransferRequest,
+  DelayFollowUpRecord
 } from '../types/abs';
 import {
   INITIAL_OPERATORS,
   INITIAL_OPERATIONS,
+  INITIAL_CAERN_OPERATORS,
   INITIAL_CAERN_BATCH2_OPERATORS,
   INITIAL_CAEMA_OPERATORS,
   CAEMA_SUPERVISORES,
@@ -32,6 +34,7 @@ const SELECTED_MONTH_STORAGE_KEY = 'abs_wfm_selected_month_v1';
 const SELECTED_OPERATOR_STORAGE_KEY = 'abs_wfm_selected_op_v1';
 const OPERATOR_HISTORY_STORAGE_KEY = 'abs_wfm_operator_history_v1';
 const TRANSFERS_STORAGE_KEY = 'abs_wfm_transfers_v1';
+const DELAY_FOLLOWUPS_STORAGE_KEY = 'abs_wfm_delay_followups_v1';
 const ACTIVE_SUPERVISOR_VIEW_KEY = 'abs_wfm_active_supervisor_view_v1';
 const SAMPLE_CLEANED_FLAG_KEY = 'abs_wfm_clean_start_v1';
 const OPS_SEEDED_V4_KEY = 'abs_wfm_ops_seeded_v4';
@@ -47,6 +50,17 @@ const OPS_JORNADA_370_V10_KEY = 'abs_wfm_ops_jornada_370_v10';
 const OPERATORS_JORNADA_370_V10_KEY = 'abs_wfm_operators_jornada_370_v10';
 const CAERN_SAMARA_TRANSFER_V11_KEY = 'abs_wfm_caern_samara_transfer_v11';
 const CAERN_SAMARA_SHIFT_V12_KEY = 'abs_wfm_caern_samara_shift_v12';
+const CAERN_ROSTER_SYNC_V13_KEY = 'abs_wfm_caern_roster_v13';
+const REDE_NASCER_ABS_PAUSA_V14_KEY = 'abs_wfm_rede_nascer_abs_pausa_v14';
+
+function normalizeOpNameKey(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
 
 const SAMPLE_SEEDED_OPERATOR_IDS = new Set(['op-1', 'op-6', 'op-16', 'op-31', 'op-35']);
 
@@ -168,6 +182,18 @@ export function loadStoredOperations(): Operation[] {
           localStorage.setItem(OPS_JORNADA_370_V10_KEY, 'true');
         }
 
+        if (localStorage.getItem(REDE_NASCER_ABS_PAUSA_V14_KEY) !== 'true') {
+          list = list.map((op: Operation) => {
+            if (typeof op.contabilizarAbsPausa === 'boolean') return op;
+            changed = true;
+            return {
+              ...op,
+              contabilizarAbsPausa: op.id === 'rede-nascer'
+            };
+          });
+          localStorage.setItem(REDE_NASCER_ABS_PAUSA_V14_KEY, 'true');
+        }
+
         if (changed) {
           saveStoredOperations(list);
         }
@@ -182,6 +208,7 @@ export function loadStoredOperations(): Operation[] {
   localStorage.setItem(CAEMA_SUPERVISORS_SEEDED_V6_KEY, 'true');
   localStorage.setItem(REDE_NASCER_SUPERVISORS_SEEDED_V7_KEY, 'true');
   localStorage.setItem(OPS_JORNADA_370_V10_KEY, 'true');
+  localStorage.setItem(REDE_NASCER_ABS_PAUSA_V14_KEY, 'true');
   return INITIAL_OPERATIONS;
 }
 
@@ -353,6 +380,43 @@ export function loadStoredOperators(): Operator[] {
           }
           localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
         }
+        if (localStorage.getItem(CAERN_ROSTER_SYNC_V13_KEY) !== 'true') {
+          const nonCaernOps = normalized.filter((op: Operator) => (op.operacaoId || 'caern') !== 'caern');
+          const oldCaernOps = normalized.filter((op: Operator) => (op.operacaoId || 'caern') === 'caern');
+          const usedOldIds = new Set<string>();
+
+          const findExistingCaernMatch = (targetName: string): Operator | undefined => {
+            const targetKey = normalizeOpNameKey(targetName);
+            const aliasKey = targetKey === 'MARIA EDUARDA DE LIMA NUNES' ? 'MARIA EDUARDA DE LIMA' : '';
+            const match = oldCaernOps.find((op) => {
+              if (usedOldIds.has(op.id)) return false;
+              const k = normalizeOpNameKey(op.nome);
+              return k === targetKey || (aliasKey !== '' && k === aliasKey);
+            });
+            if (match) usedOldIds.add(match.id);
+            return match;
+          };
+
+          const syncedCaernOps: Operator[] = INITIAL_CAERN_OPERATORS.map((freshOp) => {
+            const existing = findExistingCaernMatch(freshOp.nome);
+            if (existing) {
+              return {
+                ...existing,
+                nome: freshOp.nome,
+                supervisor: freshOp.supervisor,
+                entrada: freshOp.entrada,
+                saida: freshOp.saida,
+                jornadaMin: freshOp.jornadaMin,
+                operacaoId: 'caern'
+              };
+            }
+            return freshOp;
+          });
+
+          normalized = [...syncedCaernOps, ...nonCaernOps];
+          saveStoredOperators(normalized);
+          localStorage.setItem(CAERN_ROSTER_SYNC_V13_KEY, 'true');
+        }
         return normalized;
       }
     }
@@ -367,6 +431,7 @@ export function loadStoredOperators(): Operator[] {
   localStorage.setItem(OPERATORS_JORNADA_370_V10_KEY, 'true');
   localStorage.setItem(CAERN_SAMARA_TRANSFER_V11_KEY, 'true');
   localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
+  localStorage.setItem(CAERN_ROSTER_SYNC_V13_KEY, 'true');
   return INITIAL_OPERATORS;
 }
 
@@ -529,6 +594,48 @@ export function saveStoredActiveSupervisorView(sup: string): void {
   } catch (e) {}
 }
 
+export function loadStoredDelayFollowUps(): DelayFollowUpRecord[] {
+  try {
+    const raw = localStorage.getItem(DELAY_FOLLOWUPS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load delay follow-ups', e);
+  }
+  return [];
+}
+
+export function saveStoredDelayFollowUps(records: DelayFollowUpRecord[]): void {
+  try {
+    localStorage.setItem(DELAY_FOLLOWUPS_STORAGE_KEY, JSON.stringify(records));
+  } catch (e) {
+    console.error('Failed to save delay follow-ups', e);
+  }
+}
+
+export function markAllMigrationsComplete(): void {
+  localStorage.setItem(SAMPLE_CLEANED_FLAG_KEY, 'true');
+  localStorage.setItem(OPS_SEEDED_V4_KEY, 'true');
+  localStorage.setItem(OPERATIONS_SES_REMOVED_V5_KEY, 'true');
+  localStorage.setItem(OPERATORS_SES_REMOVED_V5_KEY, 'true');
+  localStorage.setItem(CAEMA_SUPERVISORS_SEEDED_V6_KEY, 'true');
+  localStorage.setItem(CAEMA_OPERATORS_SEEDED_V6_KEY, 'true');
+  localStorage.setItem(REDE_NASCER_SUPERVISORS_SEEDED_V7_KEY, 'true');
+  localStorage.setItem(REDE_NASCER_OPERATORS_SEEDED_V7_KEY, 'true');
+  localStorage.setItem(CAEMA_OPERATORS_BATCH2_SEEDED_V8_KEY, 'true');
+  localStorage.setItem(CAERN_OPERATORS_BATCH2_SEEDED_V9_KEY, 'true');
+  localStorage.setItem(OPS_JORNADA_370_V10_KEY, 'true');
+  localStorage.setItem(OPERATORS_JORNADA_370_V10_KEY, 'true');
+  localStorage.setItem(CAERN_SAMARA_TRANSFER_V11_KEY, 'true');
+  localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
+  localStorage.setItem(CAERN_ROSTER_SYNC_V13_KEY, 'true');
+  localStorage.setItem(REDE_NASCER_ABS_PAUSA_V14_KEY, 'true');
+}
+
 export function resetToDefaults(): {
   operations: Operation[];
   operators: Operator[];
@@ -546,6 +653,7 @@ export function resetToDefaults(): {
   localStorage.removeItem(SELECTED_OPERATOR_STORAGE_KEY);
   localStorage.removeItem(OPERATOR_HISTORY_STORAGE_KEY);
   localStorage.removeItem(TRANSFERS_STORAGE_KEY);
+  localStorage.removeItem(DELAY_FOLLOWUPS_STORAGE_KEY);
   localStorage.removeItem(ACTIVE_SUPERVISOR_VIEW_KEY);
 
   const initialOperations = INITIAL_OPERATIONS;
@@ -555,20 +663,7 @@ export function resetToDefaults(): {
   const initialMonth = generateMonthDatasetForOperators(initialOps, year, month, false);
   const initialByMonth = { [defaultKey]: initialMonth };
 
-  localStorage.setItem(SAMPLE_CLEANED_FLAG_KEY, 'true');
-  localStorage.setItem(OPS_SEEDED_V4_KEY, 'true');
-  localStorage.setItem(OPERATIONS_SES_REMOVED_V5_KEY, 'true');
-  localStorage.setItem(OPERATORS_SES_REMOVED_V5_KEY, 'true');
-  localStorage.setItem(CAEMA_SUPERVISORS_SEEDED_V6_KEY, 'true');
-  localStorage.setItem(CAEMA_OPERATORS_SEEDED_V6_KEY, 'true');
-  localStorage.setItem(REDE_NASCER_SUPERVISORS_SEEDED_V7_KEY, 'true');
-  localStorage.setItem(REDE_NASCER_OPERATORS_SEEDED_V7_KEY, 'true');
-  localStorage.setItem(CAEMA_OPERATORS_BATCH2_SEEDED_V8_KEY, 'true');
-  localStorage.setItem(CAERN_OPERATORS_BATCH2_SEEDED_V9_KEY, 'true');
-  localStorage.setItem(OPS_JORNADA_370_V10_KEY, 'true');
-  localStorage.setItem(OPERATORS_JORNADA_370_V10_KEY, 'true');
-  localStorage.setItem(CAERN_SAMARA_TRANSFER_V11_KEY, 'true');
-  localStorage.setItem(CAERN_SAMARA_SHIFT_V12_KEY, 'true');
+  markAllMigrationsComplete();
   saveStoredOperations(initialOperations);
   saveStoredOperators(initialOps);
   saveStoredMonthlyDataByMonth(initialByMonth);

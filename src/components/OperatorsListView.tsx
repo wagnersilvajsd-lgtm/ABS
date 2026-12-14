@@ -6,6 +6,7 @@ import {
   formatMinutesToHours,
   formatPercent
 } from '../utils/calculations';
+import { computeOperatorBreakSummary, formatSchedulePausasCompact } from '../utils/pausas';
 import {
   Search,
   ArrowUpDown,
@@ -37,6 +38,7 @@ interface OperatorsListViewProps {
   onClearMonthAbs?: () => void;
   operatorHistoryCounts?: Record<string, number>;
   onOpenBulkImport?: () => void;
+  contabilizarAbsPausa?: boolean;
 }
 
 type SortField = 'nome' | 'supervisor' | 'entrada' | 'minutosPerdidos' | 'minutosEscalados' | 'absMensal';
@@ -53,7 +55,8 @@ export const OperatorsListView: React.FC<OperatorsListViewProps> = ({
   onOpenEditSupervisor,
   onClearMonthAbs,
   operatorHistoryCounts = {},
-  onOpenBulkImport
+  onOpenBulkImport,
+  contabilizarAbsPausa = false
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSupervisor, setSelectedSupervisor] = useState<string>('todos');
@@ -74,13 +77,15 @@ export const OperatorsListView: React.FC<OperatorsListViewProps> = ({
   const operatorsWithStats = useMemo(() => {
     return operators.map(op => {
       const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-      const stats = calculateOperatorStats(data.dias, op.jornadaMin);
+      const stats = calculateOperatorStats(data.dias, op.jornadaMin, contabilizarAbsPausa);
+      const breakSummary = computeOperatorBreakSummary(data.dias);
       return {
         ...op,
-        stats
+        stats,
+        breakSummary
       };
     });
-  }, [operators, monthlyData]);
+  }, [operators, monthlyData, contabilizarAbsPausa]);
 
   // Filtering
   const filteredOperators = useMemo(() => {
@@ -434,6 +439,18 @@ export const OperatorsListView: React.FC<OperatorsListViewProps> = ({
                             </span>
                           )}
                         </div>
+                        {(op.pausas?.descanso1?.inicio ||
+                          op.pausas?.lanche?.inicio ||
+                          op.pausas?.descanso2?.inicio ||
+                          op.breakSummary.fullyRegisteredDays > 0) && (
+                          <div className="text-[10px] font-mono font-normal text-slate-400 mt-0.5 truncate">
+                            {op.pausas?.descanso1?.inicio || op.pausas?.lanche?.inicio || op.pausas?.descanso2?.inicio
+                              ? `Pausas: ${formatSchedulePausasCompact(op.pausas)}`
+                              : 'Pausas NR-17'}
+                            {op.breakSummary.fullyRegisteredDays > 0 &&
+                              ` · ${op.breakSummary.fullyRegisteredDays}/${op.breakSummary.workingDays}d reg.`}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400">
@@ -479,6 +496,11 @@ export const OperatorsListView: React.FC<OperatorsListViewProps> = ({
                         >
                           {op.stats.minutosPerdidos.toLocaleString('pt-BR')}m
                         </span>
+                        {contabilizarAbsPausa && op.stats.minutosPausaExcedida > 0 && (
+                          <span className="block text-[10px] text-amber-600 dark:text-amber-400">
+                            +{op.stats.minutosPausaExcedida}m pausa
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">

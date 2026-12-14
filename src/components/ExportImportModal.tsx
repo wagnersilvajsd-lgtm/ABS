@@ -1,7 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import { Operation, Operator, OperatorMonthlyData, OperatorHistoryEvent, TransferRequest } from '../types/abs';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  Operation,
+  Operator,
+  OperatorMonthlyData,
+  OperatorHistoryEvent,
+  TransferRequest,
+  PeriodFilterSelection,
+  DayRecord,
+  StatusType,
+  OperatorPausasSchedule,
+  BreakWindow,
+  DelayFollowUpRecord
+} from '../types/abs';
 import { calculateOperatorStats } from '../utils/calculations';
-import { formatMonthLabel, getDaysInMonth, parseMonthKey } from '../utils/calendar';
+import { expandPeriodSlots, formatMonthLabel, getSlotKey, isCrossMonthPeriod } from '../utils/calendar';
 import {
   ExcelExportStyleConfig,
   exportOperationExcelReport,
@@ -10,49 +23,288 @@ import {
 } from '../utils/reports';
 import { ExcelStyleConfigPanel } from './ExcelStyleConfigPanel';
 import { formatPeriodSummary } from './PeriodCalendarPopover';
-import { X, Download, Copy, Check, FileSpreadsheet, Palette, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  X,
+  Download,
+  Upload,
+  Copy,
+  Check,
+  FileSpreadsheet,
+  Palette,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+  AlertCircle,
+  FileJson,
+  RefreshCw
+} from 'lucide-react';
+
+export interface FullBackupPayload {
+  version: 2;
+  app?: string;
+  exportedAt: string;
+  selectedOperationId?: string;
+  selectedMonthKey?: string;
+  operations: Operation[];
+  operators: Operator[];
+  monthlyDataByMonth: Record<string, Record<string, OperatorMonthlyData>>;
+  operatorHistory?: Record<string, OperatorHistoryEvent[]>;
+  transferRequests?: TransferRequest[];
+  delayFollowUps?: DelayFollowUpRecord[];
+}
+
+export interface SheetImportResult {
+  operatorUpdates: Array<{
+    operatorId: string;
+    supervisor?: string;
+    entrada?: string;
+    saida?: string;
+    jornadaMin?: number;
+    pausas?: OperatorPausasSchedule;
+  }>;
+  dayUpdatesByMonth: Record<string, Record<string, DayRecord[]>>;
+  matchedOperatorsCount: number;
+  updatedDaysCount: number;
+  updatedPausasCount: number;
+}
+
+type ParsedBackupPreview =
+  | {
+      kind: 'full-v2';
+      fileName: string;
+      exportedAt?: string;
+      operationsCount: number;
+      operatorsCount: number;
+      monthsCount: number;
+      historyEventsCount: number;
+      transfersCount: number;
+      delayFollowUpsCount: number;
+      payload: FullBackupPayload;
+    }
+  | {
+      kind: 'legacy-v1';
+      fileName: string;
+      exportedAt?: string;
+      operatorsCount: number;
+      historyEventsCount: number;
+      transfersCount: number;
+      operators: Operator[];
+      monthlyData: Record<string, OperatorMonthlyData>;
+      operatorHistory?: Record<string, OperatorHistoryEvent[]>;
+      transferRequests?: TransferRequest[];
+    }
+  | {
+      kind: 'sheet';
+      fileName: string;
+      sourceFormat: 'CSV' | 'XLSX';
+      matchedOperatorsCount: number;
+      updatedDaysCount: number;
+      updatedPausasCount: number;
+      monthsAffected: string[];
+      sheetResult: SheetImportResult;
+    };
 
 interface ExportImportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'export' | 'import';
   operation?: Operation;
   operators: Operator[];
   monthlyData: Record<string, OperatorMonthlyData>;
+  allOperations?: Operation[];
+  allOperators?: Operator[];
+  monthlyDataByMonth?: Record<string, Record<string, OperatorMonthlyData>>;
+  selectedOperationId?: string;
   onImportData?: (
     operators: Operator[],
     monthlyData: Record<string, OperatorMonthlyData>,
     operatorHistory?: Record<string, OperatorHistoryEvent[]>,
     transferRequests?: TransferRequest[]
   ) => void;
+  onRestoreFullBackup?: (payload: FullBackupPayload) => void;
+  onImportSheetUpdates?: (updates: SheetImportResult) => void;
   selectedMonthKey: string;
-  selectedPeriodDays?: number[] | null;
+  selectedPeriod?: PeriodFilterSelection | null;
   operatorHistory?: Record<string, OperatorHistoryEvent[]>;
   transferRequests?: TransferRequest[];
+  delayFollowUps?: DelayFollowUpRecord[];
 }
+
+function normalizeNameForMatch(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function parseBreakWindowText(raw: unknown): BreakWindow | undefined {
+  const str = String(raw || '').trim();
+  if (!str || str === '—' || str === '-') return undefined;
+  const match = str.match(/(\d{1,2}:\d{2})\s*[-–a]\s*(\d{1,2}:\d{2})/i);
+  if (!match) return undefined;
+  const pad = (t: string) => {
+    const [h, m] = t.split(':');
+    return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+  };
+  return { inicio: pad(match[1]), fim: pad(match[2]) };
+}
+
+function parseMatrixStatusCode(rawVal: unknown, dia: number, sourceMonthKey: string): DayRecord | null {
+  const str = String(rawVal ?? '').trim();
+  if (!str || str === '—' || str === '-') return null;
+  const upper = str.toUpperCase();
+
+  if (upper === 'OK' || upper === 'DIA OK') {
+    return { dia, status: 'dia ok', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'DSR' || upper === 'FOLGA') {
+    return { dia, status: 'folga', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'FALTA') {
+    return { dia, status: 'falta', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'ATEST' || upper === 'ATESTADO') {
+    return { dia, status: 'atestado', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'SUSP' || upper === 'SUSPENSAO' || upper === 'SUSPENSÃO') {
+    return { dia, status: 'suspensão', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'BH' || upper === 'BANCO_HORAS_INTEGRAL') {
+    return { dia, status: 'banco_horas_integral', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'ANIV' || upper === 'FOLGA_ANIVERSARIO') {
+    return { dia, status: 'folga_aniversario', atraso: 0, sourceMonthKey };
+  }
+  if (upper === 'AFAST' || upper === 'AFASTAMENTO') {
+    return { dia, status: 'afastamento', atraso: 0, sourceMonthKey };
+  }
+
+  const atrMatch = upper.match(/^ATR\s*(\d+)/);
+  if (atrMatch) {
+    return {
+      dia,
+      status: 'dia ok/atraso',
+      atraso: Math.max(0, parseInt(atrMatch[1], 10) || 0),
+      sourceMonthKey
+    };
+  }
+
+  const declMatch = upper.match(/^DECL\s*(\d+)/);
+  if (declMatch) {
+    return {
+      dia,
+      status: 'abono',
+      atraso: 0,
+      abonoMin: Math.max(0, parseInt(declMatch[1], 10) || 0),
+      sourceMonthKey
+    };
+  }
+
+  const alMatch = upper.match(/^AL\s*(\d+)/);
+  if (alMatch) {
+    return {
+      dia,
+      status: 'abono_legal',
+      atraso: 0,
+      abonoMin: Math.max(0, parseInt(alMatch[1], 10) || 0),
+      sourceMonthKey
+    };
+  }
+
+  return null;
+}
+
+function parseCsvLine(line: string, delimiter: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+const VALID_STATUSES = new Set<StatusType>([
+  'dia ok',
+  'dia ok/atraso',
+  'abono',
+  'abono_legal',
+  'banco_horas_integral',
+  'folga_aniversario',
+  'afastamento',
+  'atestado',
+  'falta',
+  'folga',
+  'suspensão'
+]);
 
 export const ExportImportModal: React.FC<ExportImportModalProps> = ({
   isOpen,
   onClose,
+  initialTab = 'export',
   operation,
   operators,
   monthlyData,
+  allOperations,
+  allOperators,
+  monthlyDataByMonth,
+  selectedOperationId,
+  onImportData,
+  onRestoreFullBackup,
+  onImportSheetUpdates,
   selectedMonthKey,
-  selectedPeriodDays = null,
+  selectedPeriod = null,
   operatorHistory,
-  transferRequests
+  transferRequests,
+  delayFollowUps
 }) => {
-  const { year, month } = parseMonthKey(selectedMonthKey);
-  const totalDays = getDaysInMonth(year, month);
   const monthLabel = formatMonthLabel(selectedMonthKey);
+  const displayedSlots = useMemo(
+    () => expandPeriodSlots(selectedMonthKey, selectedPeriod),
+    [selectedMonthKey, selectedPeriod]
+  );
+  const isCrossMonth = isCrossMonthPeriod(selectedPeriod);
+  const periodSummaryLabel = useMemo(
+    () => (selectedPeriod ? formatPeriodSummary(selectedPeriod, selectedMonthKey) : undefined),
+    [selectedPeriod, selectedMonthKey]
+  );
+
+  const [activeModalTab, setActiveModalTab] = useState<'export' | 'import'>(initialTab);
   const [copiedType, setCopiedType] = useState<string | null>(null);
   const [excelStyle, setExcelStyle] = useState<ExcelExportStyleConfig>(() => loadExcelStyleConfig());
   const [showStylePicker, setShowStylePicker] = useState(false);
 
+  // Import / Restore states
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [parsedPreview, setParsedPreview] = useState<ParsedBackupPreview | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [isParsingFile, setIsParsingFile] = useState(false);
+
   useEffect(() => {
     if (isOpen) {
       setExcelStyle(loadExcelStyleConfig());
+      setActiveModalTab(initialTab);
+      setParsedPreview(null);
+      setImportError(null);
     }
-  }, [isOpen]);
+  }, [isOpen, initialTab]);
 
   const handleExcelStyleChange = (next: ExcelExportStyleConfig) => {
     setExcelStyle(next);
@@ -60,6 +312,15 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
   };
 
   if (!isOpen) return null;
+
+  const fullOperationsList =
+    allOperations && allOperations.length > 0 ? allOperations : operation ? [operation] : [];
+  const fullOperatorsList =
+    allOperators && allOperators.length > 0 ? allOperators : operators;
+  const fullMonthlyDataMap =
+    monthlyDataByMonth && Object.keys(monthlyDataByMonth).length > 0
+      ? monthlyDataByMonth
+      : { [selectedMonthKey]: monthlyData };
 
   // Generate CSV for Tab 1: OPERADORES
   const generateOperadoresCsv = () => {
@@ -75,7 +336,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     ];
     const rows = operators.map(op => {
       const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-      const stats = calculateOperatorStats(data.dias, op.jornadaMin);
+      const stats = calculateOperatorStats(data.dias, op.jornadaMin, Boolean(operation?.contabilizarAbsPausa));
       return [
         `"${op.nome}"`,
         `"${op.supervisor}"`,
@@ -93,22 +354,26 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
   // Generate CSV for Tab 3: BASE_APONTAMENTOS
   const generateBaseApontamentosCsv = () => {
     const headers = ['OPERADOR', 'MINUTOS_PERDIDOS', 'MINUTOS_ESCALADOS', 'MINUTOS_ABONADOS'];
-    for (let d = 1; d <= totalDays; d++) {
-      headers.push(`D${d}_STATUS`);
-      headers.push(`D${d}_ATRASO_OU_ABONO`);
-    }
+    displayedSlots.forEach(slot => {
+      const colPrefix = isCrossMonth ? slot.shortLabel : `D${slot.dia}`;
+      headers.push(`${colPrefix}_STATUS`);
+      headers.push(`${colPrefix}_ATRASO_OU_ABONO`);
+    });
 
     const rows = operators.map(op => {
       const opData = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-      const stats = calculateOperatorStats(opData.dias, op.jornadaMin);
+      const stats = calculateOperatorStats(opData.dias, op.jornadaMin, Boolean(operation?.contabilizarAbsPausa));
+      const recordMap = new Map(
+        opData.dias.map(item => [getSlotKey(item.sourceMonthKey || selectedMonthKey, item.dia), item])
+      );
       const rowVals: (string | number)[] = [
         `"${op.nome}"`,
         stats.minutosPerdidos,
         stats.minutosEscalados,
         stats.minutosAbonados
       ];
-      for (let d = 1; d <= totalDays; d++) {
-        const record = opData.dias.find(item => item.dia === d);
+      displayedSlots.forEach(slot => {
+        const record = recordMap.get(slot.key);
         rowVals.push(`"${record ? record.status : 'dia ok'}"`);
         rowVals.push(
           record
@@ -117,7 +382,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
               : record.atraso
             : 0
         );
-      }
+      });
       return rowVals.join(';');
     });
 
@@ -134,11 +399,11 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Copy to clipboard for instant pasting into Google Sheets / Excel
   const handleCopyToClipboard = (content: string, type: string) => {
-    // Replace semicolons with tabs for spreadsheet paste
     const tsv = content.replace(/;/g, '\t').replace(/"/g, '');
     navigator.clipboard.writeText(tsv).then(() => {
       setCopiedType(type);
@@ -146,44 +411,498 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     });
   };
 
-  // Backup JSON
+  // Full System Backup JSON (v2)
   const handleDownloadJsonBackup = () => {
-    const payload = {
+    const payload: FullBackupPayload = {
+      version: 2,
+      app: 'jsd-wfm-abs',
       exportedAt: new Date().toISOString(),
-      operators,
-      monthlyData,
+      selectedOperationId: selectedOperationId || operation?.id,
+      selectedMonthKey,
+      operations: fullOperationsList,
+      operators: fullOperatorsList,
+      monthlyDataByMonth: fullMonthlyDataMap,
       operatorHistory: operatorHistory || {},
-      transferRequests: transferRequests || []
+      transferRequests: transferRequests || [],
+      delayFollowUps: delayFollowUps || []
     };
     const jsonStr = JSON.stringify(payload, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `backup_abs_wfm_${new Date().toISOString().slice(0, 10)}.json`);
+    link.setAttribute('download', `backup_completo_wfm_${new Date().toISOString().slice(0, 10)}.json`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
+
+  const findTargetOperator = (rawName: string): Operator | undefined => {
+    const norm = normalizeNameForMatch(rawName);
+    if (!norm) return undefined;
+    // Prefer active operation first, then search across all operations
+    return (
+      operators.find(o => normalizeNameForMatch(o.nome) === norm) ||
+      fullOperatorsList.find(o => normalizeNameForMatch(o.nome) === norm)
+    );
+  };
+
+  const resolveSlotInfo = (colLabel: string): { dia: number; monthKey: string } | null => {
+    const clean = colLabel.trim();
+    const dMatch = clean.match(/^D0?(\d{1,2})$/i);
+    if (dMatch) {
+      const dia = parseInt(dMatch[1], 10);
+      if (dia >= 1 && dia <= 31) {
+        return { dia, monthKey: selectedMonthKey };
+      }
+    }
+    const shortMatch = clean.match(/^(\d{2})\/(\d{2})$/);
+    if (shortMatch) {
+      const matchingSlot = displayedSlots.find(s => s.shortLabel === clean);
+      if (matchingSlot) {
+        return { dia: matchingSlot.dia, monthKey: matchingSlot.monthKey };
+      }
+      const dia = parseInt(shortMatch[1], 10);
+      const monthNum = parseInt(shortMatch[2], 10);
+      const yearPrefix = selectedMonthKey.slice(0, 4);
+      if (dia >= 1 && dia <= 31 && monthNum >= 1 && monthNum <= 12) {
+        return { dia, monthKey: `${yearPrefix}-${String(monthNum).padStart(2, '0')}` };
+      }
+    }
+    return null;
+  };
+
+  const handleFileSelected = async (file: File) => {
+    setImportError(null);
+    setParsedPreview(null);
+    setIsParsingFile(true);
+
+    try {
+      const lowerName = file.name.toLowerCase();
+
+      if (lowerName.endsWith('.json')) {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray(parsed.operations) &&
+          Array.isArray(parsed.operators) &&
+          parsed.monthlyDataByMonth &&
+          typeof parsed.monthlyDataByMonth === 'object'
+        ) {
+          const v2Payload: FullBackupPayload = {
+            version: 2,
+            app: parsed.app,
+            exportedAt: parsed.exportedAt || new Date().toISOString(),
+            selectedOperationId: parsed.selectedOperationId,
+            selectedMonthKey: parsed.selectedMonthKey,
+            operations: parsed.operations,
+            operators: parsed.operators,
+            monthlyDataByMonth: parsed.monthlyDataByMonth,
+            operatorHistory: parsed.operatorHistory || {},
+            transferRequests: Array.isArray(parsed.transferRequests) ? parsed.transferRequests : [],
+            delayFollowUps: Array.isArray(parsed.delayFollowUps) ? parsed.delayFollowUps : []
+          };
+          const histCount = Object.values(v2Payload.operatorHistory || {}).reduce(
+            (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+            0
+          );
+          setParsedPreview({
+            kind: 'full-v2',
+            fileName: file.name,
+            exportedAt: v2Payload.exportedAt,
+            operationsCount: v2Payload.operations.length,
+            operatorsCount: v2Payload.operators.length,
+            monthsCount: Object.keys(v2Payload.monthlyDataByMonth).length,
+            historyEventsCount: histCount,
+            transfersCount: (v2Payload.transferRequests || []).length,
+            delayFollowUpsCount: (v2Payload.delayFollowUps || []).length,
+            payload: v2Payload
+          });
+          return;
+        }
+
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray(parsed.operators) &&
+          parsed.monthlyData &&
+          typeof parsed.monthlyData === 'object'
+        ) {
+          const histObj: Record<string, OperatorHistoryEvent[]> = parsed.operatorHistory || {};
+          const histCount = Object.values(histObj).reduce(
+            (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+            0
+          );
+          const transfersArr: TransferRequest[] = Array.isArray(parsed.transferRequests)
+            ? parsed.transferRequests
+            : [];
+          setParsedPreview({
+            kind: 'legacy-v1',
+            fileName: file.name,
+            exportedAt: parsed.exportedAt,
+            operatorsCount: parsed.operators.length,
+            historyEventsCount: histCount,
+            transfersCount: transfersArr.length,
+            operators: parsed.operators,
+            monthlyData: parsed.monthlyData,
+            operatorHistory: histObj,
+            transferRequests: transfersArr
+          });
+          return;
+        }
+
+        setImportError(
+          'Arquivo JSON inválido. Use um backup JSON gerado pelo botão "Baixar JSON Completo" deste sistema.'
+        );
+        return;
+      }
+
+      if (lowerName.endsWith('.csv')) {
+        const rawText = (await file.text()).replace(/^\uFEFF/, '');
+        const lines = rawText.split(/\r?\n/).filter(l => l.trim().length > 0);
+        if (lines.length < 2) {
+          setImportError('O arquivo CSV está vazio ou não possui linhas de dados.');
+          return;
+        }
+
+        const delimiter = lines[0].includes(';') ? ';' : lines[0].includes('\t') ? '\t' : ',';
+        const headers = parseCsvLine(lines[0], delimiter).map(h => h.toUpperCase().trim());
+        const opColIdx = headers.findIndex(h => h === 'OPERADOR' || h === 'COLABORADOR' || h === 'NOME');
+
+        if (opColIdx === -1) {
+          setImportError('Coluna "OPERADOR" não encontrada no arquivo CSV.');
+          return;
+        }
+
+        const dayUpdatesByMonth: Record<string, Record<string, DayRecord[]>> = {};
+        const operatorUpdates: SheetImportResult['operatorUpdates'] = [];
+        const matchedOps = new Set<string>();
+        let updatedDaysCount = 0;
+
+        // Detect BASE_APONTAMENTOS columns: <prefix>_STATUS and <prefix>_ATRASO_OU_ABONO
+        const statusCols: Array<{
+          statusIdx: number;
+          valIdx: number;
+          dia: number;
+          monthKey: string;
+        }> = [];
+        headers.forEach((h, idx) => {
+          if (h.endsWith('_STATUS')) {
+            const prefix = h.slice(0, -'_STATUS'.length);
+            const slot = resolveSlotInfo(prefix);
+            if (slot) {
+              const valIdx = headers.findIndex(
+                (hh, j) => j > idx && hh.startsWith(`${prefix}_`) && hh.includes('ATRASO')
+              );
+              statusCols.push({ statusIdx: idx, valIdx, dia: slot.dia, monthKey: slot.monthKey });
+            }
+          }
+        });
+
+        const supIdx = headers.findIndex(h => h === 'SUPERVISOR');
+        const entIdx = headers.findIndex(h => h.includes('ENTRADA'));
+        const saiIdx = headers.findIndex(h => h.includes('SAÍDA') || h.includes('SAIDA'));
+        const jorIdx = headers.findIndex(h => h.includes('JORNADA'));
+
+        for (let r = 1; r < lines.length; r++) {
+          const cols = parseCsvLine(lines[r], delimiter);
+          const op = findTargetOperator(cols[opColIdx] || '');
+          if (!op) continue;
+          matchedOps.add(op.id);
+
+          if (statusCols.length > 0) {
+            statusCols.forEach(({ statusIdx, valIdx, dia, monthKey }) => {
+              const rawStatus = (cols[statusIdx] || '').toLowerCase().trim() as StatusType;
+              if (!VALID_STATUSES.has(rawStatus)) return;
+              const numVal = valIdx >= 0 ? Math.max(0, parseInt(cols[valIdx] || '0', 10) || 0) : 0;
+              const rec: DayRecord = {
+                dia,
+                status: rawStatus,
+                atraso: rawStatus === 'dia ok/atraso' ? numVal : 0,
+                ...(rawStatus === 'abono' || rawStatus === 'abono_legal' ? { abonoMin: numVal } : {}),
+                sourceMonthKey: monthKey
+              };
+              if (!dayUpdatesByMonth[monthKey]) dayUpdatesByMonth[monthKey] = {};
+              if (!dayUpdatesByMonth[monthKey][op.id]) dayUpdatesByMonth[monthKey][op.id] = [];
+              dayUpdatesByMonth[monthKey][op.id].push(rec);
+              updatedDaysCount++;
+            });
+          } else if (supIdx !== -1 || entIdx !== -1 || saiIdx !== -1 || jorIdx !== -1) {
+            const jornadaParsed = jorIdx >= 0 ? parseInt(cols[jorIdx] || '', 10) : NaN;
+            operatorUpdates.push({
+              operatorId: op.id,
+              ...(supIdx >= 0 && cols[supIdx] ? { supervisor: cols[supIdx].toUpperCase() } : {}),
+              ...(entIdx >= 0 && cols[entIdx] ? { entrada: cols[entIdx] } : {}),
+              ...(saiIdx >= 0 && cols[saiIdx] ? { saida: cols[saiIdx] } : {}),
+              ...(!isNaN(jornadaParsed) && jornadaParsed > 0 ? { jornadaMin: jornadaParsed } : {})
+            });
+          }
+        }
+
+        if (matchedOps.size === 0) {
+          setImportError('Nenhum colaborador do arquivo CSV corresponde aos operadores cadastrados.');
+          return;
+        }
+
+        setParsedPreview({
+          kind: 'sheet',
+          fileName: file.name,
+          sourceFormat: 'CSV',
+          matchedOperatorsCount: matchedOps.size,
+          updatedDaysCount,
+          updatedPausasCount: 0,
+          monthsAffected: Object.keys(dayUpdatesByMonth),
+          sheetResult: {
+            operatorUpdates,
+            dayUpdatesByMonth,
+            matchedOperatorsCount: matchedOps.size,
+            updatedDaysCount,
+            updatedPausasCount: 0
+          }
+        });
+        return;
+      }
+
+      if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+        const buffer = await file.arrayBuffer();
+        const workbook = XLSX.read(buffer, { type: 'array' });
+
+        const dayUpdatesByMonth: Record<string, Record<string, DayRecord[]>> = {};
+        const operatorUpdateMap = new Map<
+          string,
+          SheetImportResult['operatorUpdates'][number]
+        >();
+        const matchedOps = new Set<string>();
+        let updatedDaysCount = 0;
+        let updatedPausasCount = 0;
+
+        // 1) Parse "Base Matriz" sheet
+        const matrixSheetName = workbook.SheetNames.find(n =>
+          normalizeNameForMatch(n).includes('BASE MATRIZ')
+        );
+        if (matrixSheetName) {
+          const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[matrixSheetName], {
+            header: 1,
+            defval: ''
+          });
+          const headerRowIdx = rows.findIndex(
+            row =>
+              Array.isArray(row) &&
+              row.some(cell => normalizeNameForMatch(String(cell)) === 'OPERADOR')
+          );
+          if (headerRowIdx >= 0) {
+            const headerRow = rows[headerRowIdx].map(c => String(c || '').trim());
+            const opIdx = headerRow.findIndex(h => normalizeNameForMatch(h) === 'OPERADOR');
+            const dayCols: Array<{ colIdx: number; dia: number; monthKey: string }> = [];
+            headerRow.forEach((h, idx) => {
+              const slot = resolveSlotInfo(h);
+              if (slot) {
+                dayCols.push({ colIdx: idx, dia: slot.dia, monthKey: slot.monthKey });
+              }
+            });
+
+            for (let r = headerRowIdx + 1; r < rows.length; r++) {
+              const row = rows[r];
+              if (!Array.isArray(row)) continue;
+              const op = findTargetOperator(String(row[opIdx] || ''));
+              if (!op) continue;
+              matchedOps.add(op.id);
+
+              dayCols.forEach(({ colIdx, dia, monthKey }) => {
+                const rec = parseMatrixStatusCode(row[colIdx], dia, monthKey);
+                if (!rec) return;
+                if (!dayUpdatesByMonth[monthKey]) dayUpdatesByMonth[monthKey] = {};
+                if (!dayUpdatesByMonth[monthKey][op.id]) dayUpdatesByMonth[monthKey][op.id] = [];
+                dayUpdatesByMonth[monthKey][op.id].push(rec);
+                updatedDaysCount++;
+              });
+            }
+          }
+        }
+
+        // 2) Parse "Colaboradores" sheet
+        const colabSheetName = workbook.SheetNames.find(n =>
+          normalizeNameForMatch(n).includes('COLABORADORES')
+        );
+        if (colabSheetName) {
+          const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[colabSheetName], {
+            header: 1,
+            defval: ''
+          });
+          const headerRowIdx = rows.findIndex(
+            row =>
+              Array.isArray(row) &&
+              row.some(cell => normalizeNameForMatch(String(cell)) === 'OPERADOR')
+          );
+          if (headerRowIdx >= 0) {
+            const headers = rows[headerRowIdx].map(c => normalizeNameForMatch(String(c || '')));
+            const opIdx = headers.indexOf('OPERADOR');
+            const supIdx = headers.indexOf('SUPERVISOR');
+            const entIdx = headers.indexOf('ENTRADA');
+            const saiIdx = headers.indexOf('SAIDA');
+            const jorIdx = headers.findIndex(h => h.includes('JORNADA'));
+
+            for (let r = headerRowIdx + 1; r < rows.length; r++) {
+              const row = rows[r];
+              if (!Array.isArray(row)) continue;
+              const op = findTargetOperator(String(row[opIdx] || ''));
+              if (!op) continue;
+              matchedOps.add(op.id);
+              const existing = operatorUpdateMap.get(op.id) || { operatorId: op.id };
+              if (supIdx >= 0 && String(row[supIdx] || '').trim()) {
+                existing.supervisor = String(row[supIdx]).trim().toUpperCase();
+              }
+              if (entIdx >= 0 && String(row[entIdx] || '').trim()) {
+                existing.entrada = String(row[entIdx]).trim();
+              }
+              if (saiIdx >= 0 && String(row[saiIdx] || '').trim()) {
+                existing.saida = String(row[saiIdx]).trim();
+              }
+              if (jorIdx >= 0) {
+                const j = parseInt(String(row[jorIdx] || ''), 10);
+                if (!isNaN(j) && j > 0) existing.jornadaMin = j;
+              }
+              operatorUpdateMap.set(op.id, existing);
+            }
+          }
+        }
+
+        // 3) Parse "Pausas NR-17" sheet
+        const pausasSheetName = workbook.SheetNames.find(n =>
+          normalizeNameForMatch(n).includes('PAUSAS')
+        );
+        if (pausasSheetName) {
+          const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[pausasSheetName], {
+            header: 1,
+            defval: ''
+          });
+          const headerRowIdx = rows.findIndex(
+            row =>
+              Array.isArray(row) &&
+              row.some(cell => {
+                const norm = normalizeNameForMatch(String(cell));
+                return norm === 'COLABORADOR' || norm === 'OPERADOR';
+              })
+          );
+          if (headerRowIdx >= 0) {
+            const headers = rows[headerRowIdx].map(c => normalizeNameForMatch(String(c || '')));
+            const opIdx = headers.findIndex(h => h === 'COLABORADOR' || h === 'OPERADOR');
+            const d1Idx = headers.findIndex(h => h.includes('DESCANSO 1'));
+            const lanIdx = headers.findIndex(h => h.includes('LANCHE'));
+            const d2Idx = headers.findIndex(h => h.includes('DESCANSO 2'));
+
+            for (let r = headerRowIdx + 1; r < rows.length; r++) {
+              const row = rows[r];
+              if (!Array.isArray(row)) continue;
+              const op = findTargetOperator(String(row[opIdx] || ''));
+              if (!op) continue;
+              matchedOps.add(op.id);
+
+              const d1 = d1Idx >= 0 ? parseBreakWindowText(row[d1Idx]) : undefined;
+              const lan = lanIdx >= 0 ? parseBreakWindowText(row[lanIdx]) : undefined;
+              const d2 = d2Idx >= 0 ? parseBreakWindowText(row[d2Idx]) : undefined;
+
+              if (d1 || lan || d2) {
+                const existing = operatorUpdateMap.get(op.id) || { operatorId: op.id };
+                existing.pausas = {
+                  ...(op.pausas || {}),
+                  ...(d1 ? { descanso1: d1 } : {}),
+                  ...(lan ? { lanche: lan } : {}),
+                  ...(d2 ? { descanso2: d2 } : {})
+                };
+                operatorUpdateMap.set(op.id, existing);
+                updatedPausasCount++;
+              }
+            }
+          }
+        }
+
+        if (matchedOps.size === 0) {
+          setImportError(
+            'Não encontramos dados compatíveis nas abas "Base Matriz", "Colaboradores" ou "Pausas NR-17" desta planilha.'
+          );
+          return;
+        }
+
+        const operatorUpdates = Array.from(operatorUpdateMap.values());
+        setParsedPreview({
+          kind: 'sheet',
+          fileName: file.name,
+          sourceFormat: 'XLSX',
+          matchedOperatorsCount: matchedOps.size,
+          updatedDaysCount,
+          updatedPausasCount,
+          monthsAffected: Object.keys(dayUpdatesByMonth),
+          sheetResult: {
+            operatorUpdates,
+            dayUpdatesByMonth,
+            matchedOperatorsCount: matchedOps.size,
+            updatedDaysCount,
+            updatedPausasCount
+          }
+        });
+        return;
+      }
+
+      setImportError('Formato não suportado. Selecione um arquivo .json, .xlsx ou .csv exportado pelo sistema.');
+    } catch (err) {
+      console.error('Erro ao ler arquivo exportado:', err);
+      setImportError('Não foi possível ler o arquivo selecionado. Verifique se o arquivo não está corrompido.');
+    } finally {
+      setIsParsingFile(false);
+    }
+  };
+
+  const handleConfirmApplyImport = () => {
+    if (!parsedPreview) return;
+
+    if (parsedPreview.kind === 'full-v2' && onRestoreFullBackup) {
+      onRestoreFullBackup(parsedPreview.payload);
+      onClose();
+      return;
+    }
+
+    if (parsedPreview.kind === 'legacy-v1' && onImportData) {
+      onImportData(
+        parsedPreview.operators,
+        parsedPreview.monthlyData,
+        parsedPreview.operatorHistory,
+        parsedPreview.transferRequests
+      );
+      onClose();
+      return;
+    }
+
+    if (parsedPreview.kind === 'sheet' && onImportSheetUpdates) {
+      onImportSheetUpdates(parsedPreview.sheetResult);
+      onClose();
+    }
+  };
+
+  const totalMonthsStored = Object.keys(fullMonthlyDataMap).length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-backdrop-in">
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-scale-in">
-        
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-5 h-5 text-[#006772] dark:text-[#2dd4bf]" />
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Exportar Dados e Relatórios WFM
+                Exportar e Carregar Dados WFM
               </h3>
               <p className="text-xs text-slate-500">
-                Compatibilidade direta com Excel (XLSX), Google Sheets e arquivos CSV/JSON.
+                Exporte relatórios ou carregue seus dados salvos anteriormente para manter suas atualizações.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
@@ -191,19 +910,47 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
           </button>
         </div>
 
+        {/* Modal Tabs */}
+        <div className="px-6 pt-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveModalTab('export')}
+            className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+              activeModalTab === 'export'
+                ? 'border-[#006772] dark:border-[#2dd4bf] text-[#006772] dark:text-[#2dd4bf]'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Exportar Dados</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveModalTab('import')}
+            className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+              activeModalTab === 'import'
+                ? 'border-[#006772] dark:border-[#2dd4bf] text-[#006772] dark:text-[#2dd4bf]'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Carregar Dados Exportados</span>
+          </button>
+        </div>
+
         {/* Content */}
         <div className="p-6 overflow-y-auto">
-          <div className="space-y-4">
-
-              {/* Card 0: Relatório Gerencial XLSX (Cores & Filtros + Seletor de Paleta) */}
+          {activeModalTab === 'export' ? (
+            <div className="space-y-4">
+              {/* Card 0: Relatório Gerencial XLSX */}
               <div className="bg-teal-50/60 dark:bg-teal-950/30 p-4 rounded-xl border border-teal-200 dark:border-teal-800/70 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Relatório Gerencial XLSX · {operation?.nome || 'Operação'} ({monthLabel})
+                      Relatório Gerencial XLSX · {operation?.nome || 'Operação'} ({periodSummaryLabel || monthLabel})
                     </h4>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                      Planilha organizada em 3 abas com cores personalizadas, cabeçalho congelado e filtros automáticos.
+                      Planilha organizada em abas com cores personalizadas, Base Matriz e Pausas NR-17.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -241,16 +988,13 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                           jornadaPadraoMin: 370,
                           supervisores: []
                         };
-                        const periodLabel =
-                          selectedPeriodDays && selectedPeriodDays.length > 0
-                            ? formatPeriodSummary(selectedPeriodDays, selectedMonthKey)
-                            : undefined;
                         void exportOperationExcelReport({
                           operation: resolvedOp,
                           operators,
                           monthlyData,
                           selectedMonthKey,
-                          periodSummaryLabel: periodLabel,
+                          periodSummaryLabel,
+                          periodSlots: selectedPeriod ? displayedSlots : undefined,
                           styleConfig: excelStyle
                         });
                       }}
@@ -272,7 +1016,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                   </div>
                 )}
               </div>
-              
+
               {/* Card 1: OPERADORES */}
               <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -285,6 +1029,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
+                    type="button"
                     onClick={() => handleCopyToClipboard(generateOperadoresCsv(), 'operadores')}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
@@ -292,6 +1037,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                     <span>{copiedType === 'operadores' ? 'Copiado!' : 'Copiar p/ Sheets'}</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleDownloadCsv(generateOperadoresCsv(), `OPERADORES_ABS_WFM_${selectedMonthKey}.csv`)}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors shadow-2xs cursor-pointer"
                   >
@@ -305,14 +1051,15 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
               <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Aba 3: BASE_APONTAMENTOS (Matriz {totalDays} Dias · {monthLabel})
+                    Aba 3: BASE_APONTAMENTOS (Matriz {displayedSlots.length} Dias · {periodSummaryLabel || monthLabel})
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Histórico diário completo de todos os {operators.length} colaboradores com status e atrasos D1 a D{totalDays}.
+                    Histórico diário completo de todos os {operators.length} colaboradores ({isCrossMonth ? `${displayedSlots[0]?.shortLabel} a ${displayedSlots[displayedSlots.length - 1]?.shortLabel}` : `D1 a D${displayedSlots.length}`}).
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
+                    type="button"
                     onClick={() => handleCopyToClipboard(generateBaseApontamentosCsv(), 'base')}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
@@ -320,6 +1067,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                     <span>{copiedType === 'base' ? 'Copiado!' : 'Copiar p/ Sheets'}</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleDownloadCsv(generateBaseApontamentosCsv(), `BASE_APONTAMENTOS_WFM_${selectedMonthKey}.csv`)}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors shadow-2xs cursor-pointer"
                   >
@@ -329,28 +1077,220 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                 </div>
               </div>
 
-              {/* Card 3: Backup Geral JSON */}
-              <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              {/* Card 3: Backup Completo Geral JSON */}
+              <div className="bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-xl border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Backup Completo da Base (JSON)
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Arquivo estruturado com operadores, configurações e apontamentos dos {totalDays} dias de {monthLabel}.
+                  <div className="flex items-center gap-1.5">
+                    <FileJson className="w-4 h-4 text-[#d89627]" />
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Backup Completo do Sistema (JSON)
+                    </h4>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Salva 100% dos seus dados: {fullOperationsList.length} operação(ões), {fullOperatorsList.length} colaboradores, {totalMonthsStored} competência(s), pausas NR-17, acompanhamentos de atrasos e documentos anexados.
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={handleDownloadJsonBackup}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 hover:bg-slate-50 rounded-lg transition-colors shadow-2xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#d89627] hover:bg-[#b87b18] rounded-lg transition-colors shadow-2xs shrink-0 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Baixar JSON</span>
+                  <span>Baixar JSON Completo</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Dropzone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleFileSelected(file);
+                }}
+                className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors ${
+                  isDragging
+                    ? 'border-[#006772] bg-teal-50/70 dark:bg-teal-950/30'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40'
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.xlsx,.xls,.csv"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleFileSelected(file);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+
+                <div className="w-11 h-11 rounded-xl bg-[#006772]/10 dark:bg-[#2dd4bf]/10 text-[#006772] dark:text-[#2dd4bf] flex items-center justify-center mx-auto mb-3">
+                  {isParsingFile ? (
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Upload className="w-5 h-5" />
+                  )}
+                </div>
+
+                <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Selecione ou arraste seu arquivo exportado
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
+                  Aceita <strong>Backup Completo (.json)</strong> para restauração integral de todas as operações e meses, ou planilhas <strong>(.xlsx / .csv)</strong> exportadas por este sistema.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Escolher Arquivo Exportado</span>
                 </button>
               </div>
 
-            </div>
-        </div>
+              {/* Error banner */}
+              {importError && (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{importError}</span>
+                </div>
+              )}
 
+              {/* Preview summary card */}
+              {parsedPreview && (
+                <div className="p-4 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-3 animate-fade-in">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <CheckCircle2 className="w-5 h-5 text-[#006772] dark:text-[#2dd4bf] shrink-0 mt-0.5" />
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          Arquivo pronto para carregamento
+                        </h4>
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          {parsedPreview.fileName}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-700 text-[#006772] dark:text-[#2dd4bf]">
+                      {parsedPreview.kind === 'full-v2'
+                        ? 'Backup Completo JSON'
+                        : parsedPreview.kind === 'legacy-v1'
+                        ? 'Backup JSON'
+                        : `Planilha ${parsedPreview.sourceFormat}`}
+                    </span>
+                  </div>
+
+                  {parsedPreview.kind === 'full-v2' && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Operações</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.operationsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Colaboradores</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.operatorsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Meses Salvos</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.monthsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Históricos / Acomp.</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.historyEventsCount + parsedPreview.transfersCount + parsedPreview.delayFollowUpsCount}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {parsedPreview.kind === 'legacy-v1' && (
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Colaboradores</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.operatorsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Competência Alvo</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {selectedMonthKey}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Históricos / Transf.</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.historyEventsCount + parsedPreview.transfersCount}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {parsedPreview.kind === 'sheet' && (
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Colab. Identificados</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.matchedOperatorsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Dias Atualizados</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.updatedDaysCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Pausas NR-17</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.updatedPausasCount}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setParsedPreview(null)}
+                      className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmApplyImport}
+                      className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#006772] hover:bg-[#005059] rounded-lg shadow-2xs cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Carregar e Aplicar Dados</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Dica: Sempre que for atualizar ou trocar de navegador/computador, gere antes um <strong>Backup Completo (JSON)</strong> na aba <strong>Exportar Dados</strong>. Ao carregá-lo aqui, suas alterações de ABS, pausas, transferências e operações voltam exatamente como estavam.
+              </p>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

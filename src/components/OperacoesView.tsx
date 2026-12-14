@@ -112,6 +112,7 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
   const [newOpMetaAbs, setNewOpMetaAbs] = useState('3.0');
   const [newOpJornada, setNewOpJornada] = useState('370');
   const [newOpDesc, setNewOpDesc] = useState('');
+  const [newOpAbsPausa, setNewOpAbsPausa] = useState(false);
 
   // Form states for Edit Operation
   const [editOpName, setEditOpName] = useState('');
@@ -120,6 +121,7 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
   const [editOpMetaAbs, setEditOpMetaAbs] = useState('3.0');
   const [editOpJornada, setEditOpJornada] = useState('370');
   const [editOpDesc, setEditOpDesc] = useState('');
+  const [editOpAbsPausa, setEditOpAbsPausa] = useState(false);
 
   // Form states for New Supervisor
   const [newSupName, setNewSupName] = useState('');
@@ -235,9 +237,14 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
   const opStats = useMemo(() => {
     let perdidos = 0;
     let escalados = 0;
+    const countPauseAbs = Boolean(activeOp?.contabilizarAbsPausa);
     opOperators.forEach(op => {
       const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-      const st = calculateOperatorStats(data.dias, op.jornadaMin || activeOp?.jornadaPadraoMin || 370);
+      const st = calculateOperatorStats(
+        data.dias,
+        op.jornadaMin || activeOp?.jornadaPadraoMin || 370,
+        countPauseAbs
+      );
       perdidos += st.minutosPerdidos;
       escalados += st.minutosEscalados;
     });
@@ -252,10 +259,11 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
 
   // Supervisor stats for active operation
   const supervisorStatsList = useMemo(() => {
+    const countPauseAbs = Boolean(activeOp?.contabilizarAbsPausa);
     return activeSupervisors.map(sup => {
-      return calculateSupervisorStats(sup, opOperators, monthlyData);
+      return calculateSupervisorStats(sup, opOperators, monthlyData, countPauseAbs);
     });
-  }, [activeSupervisors, opOperators, monthlyData]);
+  }, [activeSupervisors, opOperators, monthlyData, activeOp?.contabilizarAbsPausa]);
 
   // Filtered operators list
   const filteredOperators = useMemo(() => {
@@ -341,6 +349,7 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
     setEditOpMetaAbs(((activeOp.metaAbs || 0.03) * 100).toFixed(1));
     setEditOpJornada(String(activeOp.jornadaPadraoMin || 370));
     setEditOpDesc(activeOp.descricao || '');
+    setEditOpAbsPausa(Boolean(activeOp.contabilizarAbsPausa));
     setIsEditOpModalOpen(true);
   };
 
@@ -355,7 +364,8 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
       logoUrl: editOpLogoUrl.trim() || '/assets/aistudio/image_def6497f.png',
       metaAbs: (parseFloat(editOpMetaAbs) || 3.0) / 100,
       jornadaPadraoMin: parseInt(editOpJornada, 10) || activeOp.jornadaPadraoMin || 370,
-      descricao: editOpDesc.trim()
+      descricao: editOpDesc.trim(),
+      contabilizarAbsPausa: editOpAbsPausa
     };
     onUpdateOperation(updated);
     setIsEditOpModalOpen(false);
@@ -372,12 +382,14 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
       metaAbs: (parseFloat(newOpMetaAbs) || 3.0) / 100,
       jornadaPadraoMin: parseInt(newOpJornada) || 370,
       descricao: newOpDesc.trim() || 'Central Operacional e Atendimento',
+      contabilizarAbsPausa: newOpAbsPausa,
       supervisores: []
     });
     setNewOpName('');
     setNewOpClient('');
     setNewOpLogoUrl('');
     setNewOpDesc('');
+    setNewOpAbsPausa(false);
     setIsAddOpModalOpen(false);
   };
 
@@ -452,6 +464,16 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">Jornada {activeOp?.jornadaPadraoMin || 370} min</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    activeOp?.contabilizarAbsPausa
+                      ? 'font-semibold text-amber-700 dark:text-amber-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }
+                >
+                  {activeOp?.contabilizarAbsPausa ? 'ABS na pausa ativo' : 'ABS na pausa desativado'}
+                </span>
               </div>
               <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight mt-0.5 truncate">
                 {activeOp?.nome || 'Operação CAERN'}
@@ -803,6 +825,63 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
           </div>
         </form>
 
+        {/* Toggle: Contabilizar ABS na Pausa (Estouro NR-17) */}
+        {activeOp && (
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  Contabilizar ABS na Pausa (Estouro NR-17)
+                </span>
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                    activeOp.contabilizarAbsPausa
+                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {activeOp.contabilizarAbsPausa ? 'Ativado' : 'Desativado'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {activeOp.contabilizarAbsPausa
+                  ? 'Minutos excedidos além de 10m / 20m / 10m nas pausas NR-17 estão sendo somados ao cálculo de ABS desta operação.'
+                  : 'O registro de pausas NR-17 funciona apenas para acompanhamento e não soma no ABS desta operação.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(activeOp.contabilizarAbsPausa)}
+              onClick={() =>
+                onUpdateOperation({
+                  ...activeOp,
+                  contabilizarAbsPausa: !activeOp.contabilizarAbsPausa
+                })
+              }
+              className={`h-9 px-3.5 inline-flex items-center gap-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeOp.contabilizarAbsPausa
+                  ? 'bg-[#006772] text-white border-[#006772] hover:bg-[#005059]'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                  activeOp.contabilizarAbsPausa
+                    ? 'bg-teal-200/40 justify-end'
+                    : 'bg-slate-300 dark:bg-slate-600 justify-start'
+                }`}
+              >
+                <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+              </span>
+              <span>
+                {activeOp.contabilizarAbsPausa ? 'Contabilizando ABS na pausa' : 'Não contabilizar ABS na pausa'}
+              </span>
+            </button>
+          </div>
+        )}
+
         {showAnnualMetaGrid && (
           <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 animate-fade-in">
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -1133,7 +1212,11 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
               ) : (
                 filteredOperators.map((op, idx) => {
                   const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-                  const st = calculateOperatorStats(data.dias, op.jornadaMin || activeOp?.jornadaPadraoMin || 370);
+                  const st = calculateOperatorStats(
+                    data.dias,
+                    op.jornadaMin || activeOp?.jornadaPadraoMin || 370,
+                    Boolean(activeOp?.contabilizarAbsPausa)
+                  );
                   const isHigh = st.absMensal > activeMetaLimit;
                   const historyCount = operatorHistoryCounts[op.id] || 0;
 
@@ -1395,6 +1478,23 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                 />
               </div>
 
+              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newOpAbsPausa}
+                  onChange={(e) => setNewOpAbsPausa(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-[#006772] focus:ring-[#006772]"
+                />
+                <span className="text-xs">
+                  <strong className="block text-slate-800 dark:text-slate-100">
+                    Contabilizar ABS na pausa (Estouro NR-17)
+                  </strong>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Quando ativo, minutos excedidos nas pausas (10m/20m/10m) somam nos minutos perdidos de ABS.
+                  </span>
+                </span>
+              </label>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
@@ -1555,6 +1655,23 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                   className="w-full p-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editOpAbsPausa}
+                  onChange={(e) => setEditOpAbsPausa(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-[#006772] focus:ring-[#006772]"
+                />
+                <span className="text-xs">
+                  <strong className="block text-slate-800 dark:text-slate-100">
+                    Contabilizar ABS na pausa (Estouro NR-17)
+                  </strong>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Quando ativo, minutos excedidos nas pausas (10m/20m/10m) somam nos minutos perdidos de ABS.
+                  </span>
+                </span>
+              </label>
 
               <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Operation, Operator, OperatorMonthlyData } from '../types/abs';
+import { Operation, Operator, OperatorMonthlyData, PeriodFilterSelection } from '../types/abs';
 import {
   calculateOperationSummary,
   formatMinutesToHours,
@@ -22,6 +22,8 @@ import {
   saveExcelStyleConfig
 } from '../utils/reports';
 import { ExcelStyleConfigModal } from './ExcelStyleConfigPanel';
+import { PeriodCalendarPopover, formatPeriodSummary } from './PeriodCalendarPopover';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   ArrowRight,
   Building2,
@@ -54,10 +56,13 @@ interface HomeOperationsPortalProps {
   monthlyData: Record<string, OperatorMonthlyData>;
   selectedMonthKey: string;
   onSelectMonthKey?: (monthKey: string) => void;
+  selectedPeriod?: PeriodFilterSelection | null;
+  onApplyPeriod?: (period: PeriodFilterSelection | null) => void;
   isDark: boolean;
   setIsDark: (dark: boolean) => void;
   onEnterOperation: (operationId: string) => void;
   onAddOperation: (op: Omit<Operation, 'id'>) => void;
+  onOpenLoadBackup?: () => void;
 }
 
 export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
@@ -66,10 +71,13 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
   monthlyData,
   selectedMonthKey,
   onSelectMonthKey,
+  selectedPeriod = null,
+  onApplyPeriod,
   isDark,
   setIsDark,
   onEnterOperation,
-  onAddOperation
+  onAddOperation,
+  onOpenLoadBackup
 }) => {
   const [isAddOpModalOpen, setIsAddOpModalOpen] = useState(false);
   const [isStyleModalOpen, setIsStyleModalOpen] = useState(false);
@@ -89,8 +97,13 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
   const [newOpMetaAbs, setNewOpMetaAbs] = useState('3.0');
   const [newOpJornada, setNewOpJornada] = useState('370');
   const [newOpDesc, setNewOpDesc] = useState('');
+  const [newOpAbsPausa, setNewOpAbsPausa] = useState(false);
 
   const monthLabel = formatMonthLabel(selectedMonthKey);
+  const periodSummaryLabel = useMemo(
+    () => (selectedPeriod ? formatPeriodSummary(selectedPeriod, selectedMonthKey) : undefined),
+    [selectedPeriod, selectedMonthKey]
+  );
   const { year, month } = parseMonthKey(selectedMonthKey);
   const prevMonthKey = getPrevMonthKey(selectedMonthKey);
   const nextMonthKey = getNextMonthKey(selectedMonthKey);
@@ -104,7 +117,12 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
         if (o.supervisor) supSet.add(o.supervisor);
       });
       const supervisors = Array.from(supSet);
-      const summary = calculateOperationSummary(opOperators, monthlyData, supervisors);
+      const summary = calculateOperationSummary(
+        opOperators,
+        monthlyData,
+        supervisors,
+        Boolean(op.contabilizarAbsPausa)
+      );
 
       return {
         op,
@@ -231,12 +249,14 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
       metaAbs: (parseFloat(newOpMetaAbs) || 3.0) / 100,
       jornadaPadraoMin: parseInt(newOpJornada, 10) || 370,
       descricao: newOpDesc.trim() || 'Central Operacional e Atendimento',
+      contabilizarAbsPausa: newOpAbsPausa,
       supervisores: []
     });
     setNewOpName('');
     setNewOpClient('');
     setNewOpLogoUrl('');
     setNewOpDesc('');
+    setNewOpAbsPausa(false);
     setIsAddOpModalOpen(false);
   };
 
@@ -258,50 +278,62 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
           </div>
 
           {onSelectMonthKey ? (
-            <div className="hidden md:flex items-center gap-1.5 text-xs">
-              <CalendarDays className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf] mr-0.5" />
-              <button
-                type="button"
-                disabled={!prevMonthKey}
-                onClick={() => prevMonthKey && onSelectMonthKey(prevMonthKey)}
-                title="Mês anterior"
-                className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <select
-                value={month}
-                onChange={(e) => onSelectMonthKey(formatMonthKey(year, parseInt(e.target.value, 10)))}
-                aria-label="Selecionar mês no portal"
-                className="h-7 px-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 cursor-pointer"
-              >
-                {MONTH_NAMES_PT.map((name, idx) => (
-                  <option key={name} value={idx + 1}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={year}
-                onChange={(e) => onSelectMonthKey(formatMonthKey(parseInt(e.target.value, 10), month))}
-                aria-label="Selecionar ano no portal"
-                className="h-7 px-2 text-xs font-semibold font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-[#006772] dark:text-[#2dd4bf] cursor-pointer"
-              >
-                {AVAILABLE_YEARS.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={!nextMonthKey}
-                onClick={() => nextMonthKey && onSelectMonthKey(nextMonthKey)}
-                title="Próximo mês"
-                className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+            <div className="hidden md:flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <CalendarDays className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf] mr-0.5" />
+                <button
+                  type="button"
+                  disabled={!prevMonthKey}
+                  onClick={() => prevMonthKey && onSelectMonthKey(prevMonthKey)}
+                  title="Mês anterior"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <select
+                  value={month}
+                  onChange={(e) => onSelectMonthKey(formatMonthKey(year, parseInt(e.target.value, 10)))}
+                  aria-label="Selecionar mês no portal"
+                  className="h-7 px-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 cursor-pointer"
+                >
+                  {MONTH_NAMES_PT.map((name, idx) => (
+                    <option key={name} value={idx + 1}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={year}
+                  onChange={(e) => onSelectMonthKey(formatMonthKey(parseInt(e.target.value, 10), month))}
+                  aria-label="Selecionar ano no portal"
+                  className="h-7 px-2 text-xs font-semibold font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-[#006772] dark:text-[#2dd4bf] cursor-pointer"
+                >
+                  {AVAILABLE_YEARS.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!nextMonthKey}
+                  onClick={() => nextMonthKey && onSelectMonthKey(nextMonthKey)}
+                  title="Próximo mês"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {onApplyPeriod && (
+                <div className="pl-2 border-l border-slate-200 dark:border-slate-700">
+                  <PeriodCalendarPopover
+                    selectedMonthKey={selectedMonthKey}
+                    selectedPeriod={selectedPeriod}
+                    onApplyPeriod={onApplyPeriod}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -313,6 +345,20 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
           )}
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="portal" />
+
+            {onOpenLoadBackup && (
+              <button
+                type="button"
+                onClick={onOpenLoadBackup}
+                title="Carregar dados exportados anteriormente (JSON, XLSX ou CSV)"
+                className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 hover:bg-teal-100/70 dark:hover:bg-teal-900/50 rounded-lg btn-press whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Carregar Dados</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsDark(!isDark)}
@@ -459,6 +505,14 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
                       <span className="font-mono tabular-nums">
                         Meta ≤ {(metaLimit * 100).toFixed(1)}%
                       </span>
+                      {op.contabilizarAbsPausa && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-amber-700 dark:text-amber-400">
+                            ABS na pausa
+                          </span>
+                        </>
+                      )}
                       {!isOpenForSetup && operatorsCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -540,7 +594,7 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
                   Visão Executiva Multi-Operações &amp; Ranking Comparativo
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Consolidado da JSD Telecom em {monthLabel} · Comparação direta entre todas as operações e exportação gerencial
+                  Consolidado da JSD Telecom {periodSummaryLabel ? `no período ${periodSummaryLabel}` : `em ${monthLabel}`} · Comparação direta entre todas as operações e exportação gerencial
                 </p>
               </div>
             </div>
@@ -575,6 +629,7 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
                     operators,
                     monthlyData,
                     selectedMonthKey,
+                    periodSummaryLabel,
                     styleConfig: excelStyle
                   });
                 }}
@@ -920,6 +975,23 @@ export const HomeOperationsPortal: React.FC<HomeOperationsPortalProps> = ({
                   className="w-full p-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newOpAbsPausa}
+                  onChange={(e) => setNewOpAbsPausa(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-[#006772] focus:ring-[#006772]"
+                />
+                <span className="text-xs">
+                  <strong className="block text-slate-800 dark:text-slate-100">
+                    Contabilizar ABS na pausa (Estouro NR-17)
+                  </strong>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Quando ativo, minutos excedidos nas pausas (10m/20m/10m) somam nos minutos perdidos de ABS.
+                  </span>
+                </span>
+              </label>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button

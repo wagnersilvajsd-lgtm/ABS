@@ -6,7 +6,11 @@ import {
   StatusType,
   Operation,
   OperatorHistoryEvent,
-  TransferRequest
+  TransferRequest,
+  PeriodFilterSelection,
+  OperatorPausasSchedule,
+  DelayFollowUpRecord,
+  DelayJustificationStatus
 } from './types/abs';
 import {
   loadStoredOperations,
@@ -27,9 +31,13 @@ import {
   saveStoredTransfers,
   loadStoredActiveSupervisorView,
   saveStoredActiveSupervisorView,
+  loadStoredDelayFollowUps,
+  saveStoredDelayFollowUps,
+  markAllMigrationsComplete,
   resetToDefaults
 } from './utils/storage';
 import {
+  expandPeriodSlots,
   generateMonthDays,
   generateMonthDatasetForOperators,
   normalizeOperatorMonthlyDays,
@@ -43,8 +51,14 @@ import { OperacoesView } from './components/OperacoesView';
 import { AbsOperatorView } from './components/AbsOperatorView';
 import { OperatorsListView } from './components/OperatorsListView';
 import { BaseApontamentosView } from './components/BaseApontamentosView';
+import { DelayFollowUpView } from './components/DelayFollowUpView';
 import { WfmDashboardView } from './components/WfmDashboardView';
-import { ExportImportModal } from './components/ExportImportModal';
+import {
+  ExportImportModal,
+  FullBackupPayload,
+  SheetImportResult
+} from './components/ExportImportModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { AddOperatorModal } from './components/AddOperatorModal';
 import { OperatorProfileModal } from './components/OperatorProfileModal';
 import { TransferOperatorModal } from './components/TransferOperatorModal';
@@ -84,7 +98,12 @@ export default function App() {
 
   // Active navigation tab (including Operações JSD Telecom)
   const [activeTab, setActiveTab] = useState<
-    'operacoes' | 'abs-operador' | 'operadores' | 'base-apontamentos' | 'painel-wfm'
+    | 'operacoes'
+    | 'abs-operador'
+    | 'operadores'
+    | 'base-apontamentos'
+    | 'acompanhamento-atrasos'
+    | 'painel-wfm'
   >('operacoes');
 
   // Operations state
@@ -93,11 +112,11 @@ export default function App() {
     loadStoredSelectedOperationId()
   );
 
-  // Active Month/Year Key (2025-01 through 2030-12) and optional Period Days Filter
+  // Active Month/Year Key (2025-01 through 2030-12) and optional Period Filter (single or cross-month)
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>(() =>
     loadStoredSelectedMonthKey()
   );
-  const [selectedPeriodDays, setSelectedPeriodDays] = useState<number[] | null>(null);
+  const [selectedPeriod, setSelectedPeriod] = useState<PeriodFilterSelection | null>(null);
   const [periodOpenTrigger, setPeriodOpenTrigger] = useState(0);
 
   // Core application data (Operators & multi-month records up to 2030)
@@ -119,9 +138,13 @@ export default function App() {
   const [activeSupervisorView, setActiveSupervisorView] = useState<string>(() =>
     loadStoredActiveSupervisorView()
   );
+  const [delayFollowUps, setDelayFollowUps] = useState<DelayFollowUpRecord[]>(() =>
+    loadStoredDelayFollowUps()
+  );
 
   // Modal & Toast states
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportModalTab, setExportModalTab] = useState<'export' | 'import'>('export');
   const [isAddOperatorModalOpen, setIsAddOperatorModalOpen] = useState(false);
   const [isBulkImportModalOpen, setIsBulkImportModalOpen] = useState(false);
   const [isMatrixWide, setIsMatrixWide] = useState(false);
@@ -164,27 +187,81 @@ export default function App() {
     return resolved;
   }, [monthlyDataByMonth, selectedMonthKey, operators]);
 
-  // Period-filtered view of monthlyData (preserves full monthlyData in storage)
+  // Expanded date slots for active single-month or cross-month period
+  const periodSlots = useMemo(
+    () => expandPeriodSlots(selectedMonthKey, selectedPeriod),
+    [selectedMonthKey, selectedPeriod]
+  );
+
+  // Period-filtered view of monthlyData (preserves full monthlyDataByMonth in storage)
   const filteredMonthlyData = useMemo(() => {
-    if (!selectedPeriodDays || selectedPeriodDays.length === 0) {
+    if (!selectedPeriod) {
       return monthlyData;
     }
-    const daySet = new Set(selectedPeriodDays);
+
+    if (selectedPeriod.mode === 'single-month') {
+      const daysList = selectedPeriod.days || [];
+      if (daysList.length === 0) return monthlyData;
+      const daySet = new Set(daysList);
+      const resolved: Record<string, OperatorMonthlyData> = {};
+      Object.keys(monthlyData).forEach(opId => {
+        const full = monthlyData[opId];
+        resolved[opId] = {
+          operatorId: opId,
+          dias: full.dias
+            .filter(d => daySet.has(d.dia))
+            .map(d => ({ ...d, sourceMonthKey: selectedMonthKey }))
+        };
+      });
+      return resolved;
+    }
+
+    // Cross-month merge mode
+    if (periodSlots.length === 0) {
+      return monthlyData;
+    }
+
+    const distinctMonths = Array.from(new Set(periodSlots.map(s => s.monthKey)));
+    const monthLookup: Record<string, Record<string, Map<number, DayRecord>>> = {};
+
+    distinctMonths.forEach(mKey => {
+      const { year, month } = parseMonthKey(mKey);
+      const rawMonth = monthlyDataByMonth[mKey] || {};
+      monthLookup[mKey] = {};
+      operators.forEach((op, idx) => {
+        const normalized = normalizeOperatorMonthlyDays(rawMonth[op.id], op.id, year, month, idx);
+        const byDia = new Map<number, DayRecord>();
+        normalized.dias.forEach(rec => byDia.set(rec.dia, rec));
+        monthLookup[mKey][op.id] = byDia;
+      });
+    });
+
     const resolved: Record<string, OperatorMonthlyData> = {};
-    Object.keys(monthlyData).forEach(opId => {
-      const full = monthlyData[opId];
-      resolved[opId] = {
-        operatorId: opId,
-        dias: full.dias.filter(d => daySet.has(d.dia))
+    operators.forEach(op => {
+      const mergedDias: DayRecord[] = periodSlots.map(slot => {
+        const rec = monthLookup[slot.monthKey]?.[op.id]?.get(slot.dia);
+        return {
+          dia: slot.dia,
+          status: rec ? rec.status : ('dia ok' as StatusType),
+          atraso: rec ? rec.atraso : 0,
+          abonoMin: rec?.abonoMin,
+          sourceMonthKey: slot.monthKey,
+          ...(rec?.pausas ? { pausas: rec.pausas } : {})
+        };
+      });
+      resolved[op.id] = {
+        operatorId: op.id,
+        dias: mergedDias
       };
     });
+
     return resolved;
-  }, [monthlyData, selectedPeriodDays]);
+  }, [selectedPeriod, monthlyData, periodSlots, monthlyDataByMonth, operators, selectedMonthKey]);
 
   // Switch active Month/Year and lazily persist initial calendar dataset if first visit to that month
   const handleSelectMonthKey = (newMonthKey: string) => {
     setSelectedMonthKey(newMonthKey);
-    setSelectedPeriodDays(null);
+    setSelectedPeriod(null);
     saveStoredSelectedMonthKey(newMonthKey);
 
     if (!monthlyDataByMonth[newMonthKey]) {
@@ -409,6 +486,12 @@ export default function App() {
       return next;
     });
 
+    setDelayFollowUps(prev => {
+      const next = prev.filter(f => f.operatorId !== operatorId);
+      saveStoredDelayFollowUps(next);
+      return next;
+    });
+
     if (profileOperatorId === operatorId) {
       setProfileOperatorId(null);
     }
@@ -426,13 +509,14 @@ export default function App() {
     }
   };
 
-  // Edit operator name & contract schedule
+  // Edit operator name, contract schedule & scheduled breaks
   const handleSaveEditedOperator = (updated: {
     id: string;
     nome: string;
     entrada: string;
     saida: string;
     jornadaMin: number;
+    pausas?: OperatorPausasSchedule;
   }) => {
     setOperators(prev => {
       const next = prev.map(op =>
@@ -442,7 +526,8 @@ export default function App() {
               nome: updated.nome,
               entrada: updated.entrada,
               saida: updated.saida,
-              jornadaMin: updated.jornadaMin
+              jornadaMin: updated.jornadaMin,
+              ...(updated.pausas !== undefined ? { pausas: updated.pausas } : {})
             }
           : op
       );
@@ -459,6 +544,22 @@ export default function App() {
     });
 
     showActionToast(`Cadastro de ${updated.nome} atualizado com sucesso.`);
+  };
+
+  // Update scheduled NR-17 breaks (Descanso 1 10m, Lanche 20m, Descanso 2 10m) directly for an operator
+  const handleUpdateOperatorPausas = (operatorId: string, pausas: OperatorPausasSchedule) => {
+    setOperators(prev => {
+      const next = prev.map(op =>
+        op.id === operatorId
+          ? {
+              ...op,
+              pausas
+            }
+          : op
+      );
+      saveStoredOperators(next);
+      return next;
+    });
   };
 
   // Rename supervisor across active operation, linked operators, pending transfers, and active view
@@ -510,6 +611,17 @@ export default function App() {
       return next;
     });
 
+    setDelayFollowUps(prev => {
+      const next = prev.map(f => {
+        if (f.operacaoId === activeId && f.supervisor.toLowerCase().trim() === oldLower) {
+          return { ...f, supervisor: newName };
+        }
+        return f;
+      });
+      saveStoredDelayFollowUps(next);
+      return next;
+    });
+
     if (activeSupervisorView.toLowerCase().trim() === oldLower) {
       setActiveSupervisorView(newName);
       saveStoredActiveSupervisorView(newName);
@@ -547,6 +659,105 @@ export default function App() {
       saveStoredOperatorHistory(next);
       return next;
     });
+  };
+
+  // Delay follow-up handlers (automatically synced with operator's tab & profile history)
+  const handleAddDelayFollowUp = (
+    payload: Omit<DelayFollowUpRecord, 'id' | 'createdAt' | 'updatedAt' | 'historyEventId'>
+  ) => {
+    const nowIso = new Date().toISOString();
+    const followUpId = `fu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let historyEventId: string | undefined;
+
+    if (payload.actionType !== 'acompanhamento') {
+      historyEventId = `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const [y, m, d] = payload.occurrenceDate.split('-');
+      const brDate = y && m && d ? `${d}/${m}/${y}` : payload.occurrenceDate;
+      const descParts = [
+        `Acompanhamento de atraso em ${brDate} (${payload.delayMinutes} min · ${payload.delayReason}).`
+      ];
+      if (payload.feedbackSummary?.trim()) {
+        descParts.push(payload.feedbackSummary.trim());
+      } else if (payload.supervisorNotes?.trim()) {
+        descParts.push(payload.supervisorNotes.trim());
+      }
+
+      const newEvent: OperatorHistoryEvent = {
+        id: historyEventId,
+        operatorId: payload.operatorId,
+        category: 'pedagogico',
+        measureType: payload.actionType,
+        reason: `Acompanhamento de Atraso (${payload.delayReason})`,
+        description: descParts.join(' '),
+        appliedBy: payload.supervisor,
+        dateTime: nowIso,
+        ...(payload.actionType === 'suspensao' && payload.suspensionDays
+          ? { suspensionDays: payload.suspensionDays }
+          : {}),
+        ...(payload.attachments && payload.attachments.length > 0
+          ? { attachments: payload.attachments }
+          : {}),
+        delayFollowUpId: followUpId
+      };
+
+      setOperatorHistory(prev => {
+        const list = prev[payload.operatorId] ? [...prev[payload.operatorId]] : [];
+        list.unshift(newEvent);
+        const next = {
+          ...prev,
+          [payload.operatorId]: list
+        };
+        saveStoredOperatorHistory(next);
+        return next;
+      });
+    }
+
+    const newRecord: DelayFollowUpRecord = {
+      ...payload,
+      id: followUpId,
+      historyEventId,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    setDelayFollowUps(prev => {
+      const next = [newRecord, ...prev];
+      saveStoredDelayFollowUps(next);
+      return next;
+    });
+
+    showActionToast(
+      `Acompanhamento de ${payload.operatorName} salvo na aba do operador!`
+    );
+  };
+
+  const handleUpdateDelayJustificationStatus = (
+    id: string,
+    justificationStatus: DelayJustificationStatus
+  ) => {
+    const nowIso = new Date().toISOString();
+    setDelayFollowUps(prev => {
+      const next = prev.map(rec =>
+        rec.id === id ? { ...rec, justificationStatus, updatedAt: nowIso } : rec
+      );
+      saveStoredDelayFollowUps(next);
+      return next;
+    });
+  };
+
+  const handleDeleteDelayFollowUp = (id: string) => {
+    const target = delayFollowUps.find(f => f.id === id);
+    setDelayFollowUps(prev => {
+      const next = prev.filter(f => f.id !== id);
+      saveStoredDelayFollowUps(next);
+      return next;
+    });
+
+    if (target?.historyEventId) {
+      handleDeleteHistoryEvent(target.operatorId, target.historyEventId);
+    }
+
+    showActionToast('Registro de acompanhamento removido.');
   };
 
   // Transfer submission handler (supervisor -> supervisor with schedule & timestamp)
@@ -733,24 +944,50 @@ export default function App() {
     setActiveTab('abs-operador');
   };
 
-  // Update days for an operator in the active month (merges safely when period filter is active)
+  // Update days for an operator (routes edits cleanly to each record's sourceMonthKey when cross-month filter is active)
   const handleUpdateDays = (operatorId: string, dias: DayRecord[]) => {
     setMonthlyDataByMonth(prev => {
-      const currentMonthMap = prev[selectedMonthKey] ? { ...prev[selectedMonthKey] } : { ...monthlyData };
-      const existingFullDias = (currentMonthMap[operatorId]?.dias || monthlyData[operatorId]?.dias || []);
-      let finalDias = dias;
-      if (existingFullDias.length > 0 && dias.length < existingFullDias.length) {
-        const updatedByDia = new Map(dias.map(d => [d.dia, d]));
-        finalDias = existingFullDias.map(d => updatedByDia.get(d.dia) || d);
-      }
-      currentMonthMap[operatorId] = {
-        operatorId,
-        dias: finalDias
-      };
-      const updated = {
-        ...prev,
-        [selectedMonthKey]: currentMonthMap
-      };
+      const updatesByMonth = new Map<string, DayRecord[]>();
+      dias.forEach(d => {
+        const mKey = d.sourceMonthKey || selectedMonthKey;
+        const cleanRecord: DayRecord = {
+          dia: d.dia,
+          status: d.status,
+          atraso: d.atraso,
+          ...(d.abonoMin !== undefined ? { abonoMin: d.abonoMin } : {}),
+          ...(d.pausas ? { pausas: d.pausas } : {})
+        };
+        const arr = updatesByMonth.get(mKey) || [];
+        arr.push(cleanRecord);
+        updatesByMonth.set(mKey, arr);
+      });
+
+      if (updatesByMonth.size === 0) return prev;
+
+      const updated = { ...prev };
+      updatesByMonth.forEach((monthUpdates, mKey) => {
+        const { year, month } = parseMonthKey(mKey);
+        const rawMonth = prev[mKey] ? { ...prev[mKey] } : {};
+        const opIdx = operators.findIndex(o => o.id === operatorId);
+        const normalizedExisting = normalizeOperatorMonthlyDays(
+          rawMonth[operatorId],
+          operatorId,
+          year,
+          month,
+          opIdx >= 0 ? opIdx : 0
+        );
+
+        const existingFullDias = normalizedExisting.dias;
+        const updatedByDia = new Map(monthUpdates.map(d => [d.dia, d]));
+        const finalDias = existingFullDias.map(d => updatedByDia.get(d.dia) || d);
+
+        rawMonth[operatorId] = {
+          operatorId,
+          dias: finalDias
+        };
+        updated[mKey] = rawMonth;
+      });
+
       saveStoredMonthlyDataByMonth(updated);
       return updated;
     });
@@ -767,17 +1004,22 @@ export default function App() {
     saveStoredOperators(operators);
   };
 
-  // Reset current operator's month (clears absences and delays while preserving/setting folgas)
+  // Reset current operator's visible month/period (clears absences and delays while preserving folgas)
   const handleResetOperatorMonth = (operatorId: string) => {
     const op = operators.find(o => o.id === operatorId);
     if (!op) return;
 
-    const opData = monthlyData[operatorId] || { operatorId, dias: [] };
-    const dias: DayRecord[] = opData.dias.map(d => ({
+    const sourceData =
+      (selectedPeriod ? filteredMonthlyData[operatorId] : monthlyData[operatorId]) || {
+        operatorId,
+        dias: []
+      };
+    const dias: DayRecord[] = sourceData.dias.map(d => ({
       ...d,
       status: d.status === 'folga' ? ('folga' as StatusType) : ('dia ok' as StatusType),
       atraso: 0,
-      abonoMin: undefined
+      abonoMin: undefined,
+      pausas: undefined
     }));
 
     handleUpdateDays(operatorId, dias);
@@ -819,7 +1061,11 @@ export default function App() {
     if (opIdx === -1) return;
 
     const { year, month } = parseMonthKey(selectedMonthKey);
-    const dias = generateMonthDays(year, month, opIdx, mode);
+    const existingByDia = new Map((monthlyData[operatorId]?.dias || []).map(d => [d.dia, d]));
+    const dias = generateMonthDays(year, month, opIdx, mode).map(d => {
+      const prev = existingByDia.get(d.dia);
+      return prev?.pausas && d.status !== 'folga' ? { ...d, pausas: prev.pausas } : d;
+    });
     handleUpdateDays(operatorId, dias);
   };
 
@@ -916,6 +1162,14 @@ export default function App() {
       return next;
     });
 
+    setDelayFollowUps(prev => {
+      const next = prev.filter(
+        f => f.operacaoId !== operationId && !removedOperatorIds.has(f.operatorId)
+      );
+      saveStoredDelayFollowUps(next);
+      return next;
+    });
+
     const nextActiveOpId = remainingOps[0]?.id || '';
     setSelectedOperationId(nextActiveOpId);
     saveStoredSelectedOperationId(nextActiveOpId);
@@ -964,7 +1218,12 @@ export default function App() {
     handleAddOperator(newOperator, { operatorId: newId, dias: newDias });
   };
 
-  // Restore factory initial 44 operators and dataset
+  const openExportModal = (tab: 'export' | 'import' = 'export') => {
+    setExportModalTab(tab);
+    setIsExportModalOpen(true);
+  };
+
+  // Restore factory initial dataset
   const handleConfirmResetDefaults = () => {
     const reset = resetToDefaults();
     setOperations(reset.operations);
@@ -973,14 +1232,15 @@ export default function App() {
     setMonthlyDataByMonth(reset.monthlyDataByMonth);
     setOperatorHistory(reset.operatorHistory);
     setTransferRequests(reset.transfers);
+    setDelayFollowUps([]);
     setActiveSupervisorView('gestor');
     setSelectedOperationId(reset.operations[0].id);
     setSelectedOperatorId(reset.operators[0].id);
     setIsResetConfirmOpen(false);
-    showActionToast('Base restaurada para os 44 operadores originais da CAERN.');
+    showActionToast('Base restaurada para os dados padrão das operações.');
   };
 
-  // Handle external JSON import
+  // Handle legacy single-month JSON import
   const handleImportData = (
     newOperators: Operator[],
     newMonthlyData: Record<string, OperatorMonthlyData>,
@@ -1005,63 +1265,147 @@ export default function App() {
       setTransferRequests(importedTransfers);
       saveStoredTransfers(importedTransfers);
     }
+    markAllMigrationsComplete();
     if (newOperators.length > 0) {
       setSelectedOperatorId(newOperators[0].id);
+      saveStoredSelectedOperatorId(newOperators[0].id);
     }
+    showActionToast(`Dados de ${newOperators.length} colaboradores carregados em ${selectedMonthKey}!`);
+  };
+
+  // Handle Full v2 System Backup JSON restore
+  const handleRestoreFullBackup = (payload: FullBackupPayload) => {
+    const restoredOps = payload.operations.length > 0 ? payload.operations : operations;
+    const restoredOperators = payload.operators;
+    const restoredMonthlyByMonth = payload.monthlyDataByMonth;
+    const restoredHistory = payload.operatorHistory || {};
+    const restoredTransfers = payload.transferRequests || [];
+    const restoredFollowUps = payload.delayFollowUps || [];
+
+    const nextOpId =
+      payload.selectedOperationId && restoredOps.some(o => o.id === payload.selectedOperationId)
+        ? payload.selectedOperationId
+        : restoredOps[0]?.id || 'caern';
+
+    const nextMonthKey = payload.selectedMonthKey || selectedMonthKey;
+    const firstOp =
+      restoredOperators.find(op => (op.operacaoId || 'caern') === nextOpId) || restoredOperators[0];
+
+    setOperations(restoredOps);
+    saveStoredOperations(restoredOps);
+
+    setOperators(restoredOperators);
+    saveStoredOperators(restoredOperators);
+
+    setMonthlyDataByMonth(restoredMonthlyByMonth);
+    saveStoredMonthlyDataByMonth(restoredMonthlyByMonth);
+
+    setOperatorHistory(restoredHistory);
+    saveStoredOperatorHistory(restoredHistory);
+
+    setTransferRequests(restoredTransfers);
+    saveStoredTransfers(restoredTransfers);
+
+    setDelayFollowUps(restoredFollowUps);
+    saveStoredDelayFollowUps(restoredFollowUps);
+
+    setSelectedOperationId(nextOpId);
+    saveStoredSelectedOperationId(nextOpId);
+
+    setSelectedMonthKey(nextMonthKey);
+    saveStoredSelectedMonthKey(nextMonthKey);
+    setSelectedPeriod(null);
+
+    if (firstOp) {
+      setSelectedOperatorId(firstOp.id);
+      saveStoredSelectedOperatorId(firstOp.id);
+    }
+
+    markAllMigrationsComplete();
+    showActionToast(
+      `Backup completo carregado! ${restoredOps.length} operação(ões) e ${restoredOperators.length} colaboradores restaurados.`
+    );
+  };
+
+  // Handle exported XLSX / CSV sheet updates import
+  const handleImportSheetUpdates = (updates: SheetImportResult) => {
+    if (updates.operatorUpdates.length > 0) {
+      const updateMap = new Map(updates.operatorUpdates.map(u => [u.operatorId, u]));
+      setOperators(prev => {
+        const next = prev.map(op => {
+          const patch = updateMap.get(op.id);
+          if (!patch) return op;
+          return {
+            ...op,
+            ...(patch.supervisor ? { supervisor: patch.supervisor } : {}),
+            ...(patch.entrada ? { entrada: patch.entrada } : {}),
+            ...(patch.saida ? { saida: patch.saida } : {}),
+            ...(patch.jornadaMin ? { jornadaMin: patch.jornadaMin } : {}),
+            ...(patch.pausas ? { pausas: patch.pausas } : {})
+          };
+        });
+        saveStoredOperators(next);
+        return next;
+      });
+    }
+
+    const monthKeys = Object.keys(updates.dayUpdatesByMonth);
+    if (monthKeys.length > 0) {
+      setMonthlyDataByMonth(prev => {
+        const next = { ...prev };
+        monthKeys.forEach(mKey => {
+          const { year, month } = parseMonthKey(mKey);
+          const rawMonth = next[mKey] ? { ...next[mKey] } : {};
+          const opUpdates = updates.dayUpdatesByMonth[mKey] || {};
+          Object.keys(opUpdates).forEach(opId => {
+            const opIdx = operators.findIndex(o => o.id === opId);
+            const normalizedExisting = normalizeOperatorMonthlyDays(
+              rawMonth[opId],
+              opId,
+              year,
+              month,
+              opIdx >= 0 ? opIdx : 0
+            );
+            const patchByDia = new Map<number, DayRecord>();
+            opUpdates[opId].forEach(rec => {
+              const prevRec = normalizedExisting.dias.find(d => d.dia === rec.dia);
+              patchByDia.set(rec.dia, {
+                dia: rec.dia,
+                status: rec.status,
+                atraso: rec.atraso,
+                ...(rec.abonoMin !== undefined ? { abonoMin: rec.abonoMin } : {}),
+                ...(prevRec?.pausas ? { pausas: prevRec.pausas } : {})
+              });
+            });
+            rawMonth[opId] = {
+              operatorId: opId,
+              dias: normalizedExisting.dias.map(d => patchByDia.get(d.dia) || d)
+            };
+          });
+          next[mKey] = rawMonth;
+        });
+        saveStoredMonthlyDataByMonth(next);
+        return next;
+      });
+    }
+
+    showActionToast(
+      `Dados da planilha carregados: ${updates.matchedOperatorsCount} colaborador(es), ${updates.updatedDaysCount} apontamento(s) restaurado(s).`
+    );
   };
 
   // Global operation calculation for the navbar (respecting active period filter)
   const globalSummary = useMemo(() => {
-    return calculateOperationSummary(activeOperationOperators, filteredMonthlyData, currentSupervisors);
-  }, [activeOperationOperators, filteredMonthlyData, currentSupervisors]);
-
-  if (!hasEnteredOperation) {
-    return (
-      <HomeOperationsPortal
-        operations={operations}
-        operators={operators}
-        monthlyData={filteredMonthlyData}
-        selectedMonthKey={selectedMonthKey}
-        onSelectMonthKey={handleSelectMonthKey}
-        isDark={isDark}
-        setIsDark={setIsDark}
-        onEnterOperation={handleEnterOperation}
-        onAddOperation={handleAddOperation}
-      />
+    return calculateOperationSummary(
+      activeOperationOperators,
+      filteredMonthlyData,
+      currentSupervisors,
+      Boolean(activeOperation?.contabilizarAbsPausa)
     );
-  }
+  }, [activeOperationOperators, filteredMonthlyData, currentSupervisors, activeOperation?.contabilizarAbsPausa]);
 
-  return (
-    <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
-      
-      {/* Top Navigation & Global Calendar Bar (2025 - 2030) */}
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        isDark={isDark}
-        setIsDark={setIsDark}
-        onResetDefaults={() => setIsResetConfirmOpen(true)}
-        onOpenExportImport={() => setIsExportModalOpen(true)}
-        absGeral={globalSummary.absGeral}
-        activeMetaAbs={getOperationMetaForMonth(activeOperation, selectedMonthKey)}
-        activeOperationName={activeOperation?.nome}
-        operations={operations}
-        selectedOperationId={selectedOperationId}
-        onSelectOperation={handleSelectOperation}
-        selectedMonthKey={selectedMonthKey}
-        onSelectMonthKey={handleSelectMonthKey}
-        selectedPeriodDays={selectedPeriodDays}
-        onApplyPeriod={setSelectedPeriodDays}
-        periodOpenTrigger={periodOpenTrigger}
-        supervisorsList={currentSupervisors}
-        activeSupervisorView={activeSupervisorView}
-        onChangeSupervisorView={handleChangeSupervisorView}
-        pendingTransfersCount={visiblePendingTransfers.length}
-        onOpenTransferInbox={() => setIsTransferInboxOpen(true)}
-        onGoHome={() => setHasEnteredOperation(false)}
-      />
-
-      {/* Action / Transfer Toast */}
+  const sharedOverlays = (
+    <>
       {actionToast && (
         <div className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-[#006772] flex items-center gap-3 animate-fade-in">
           <CheckCircle2 className="w-4 h-4 text-[#2dd4bf] shrink-0" />
@@ -1094,22 +1438,99 @@ export default function App() {
         </div>
       )}
 
+      <ExportImportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        initialTab={exportModalTab}
+        operation={activeOperation}
+        operators={activeOperationOperators}
+        monthlyData={filteredMonthlyData}
+        allOperations={operations}
+        allOperators={operators}
+        monthlyDataByMonth={monthlyDataByMonth}
+        selectedOperationId={selectedOperationId}
+        onImportData={handleImportData}
+        onRestoreFullBackup={handleRestoreFullBackup}
+        onImportSheetUpdates={handleImportSheetUpdates}
+        selectedMonthKey={selectedMonthKey}
+        selectedPeriod={selectedPeriod}
+        operatorHistory={operatorHistory}
+        transferRequests={transferRequests}
+        delayFollowUps={delayFollowUps}
+      />
+
+      <OfflineIndicator />
+    </>
+  );
+
+  if (!hasEnteredOperation) {
+    return (
+      <>
+        <HomeOperationsPortal
+          operations={operations}
+          operators={operators}
+          monthlyData={filteredMonthlyData}
+          selectedMonthKey={selectedMonthKey}
+          onSelectMonthKey={handleSelectMonthKey}
+          selectedPeriod={selectedPeriod}
+          onApplyPeriod={setSelectedPeriod}
+          isDark={isDark}
+          setIsDark={setIsDark}
+          onEnterOperation={handleEnterOperation}
+          onAddOperation={handleAddOperation}
+          onOpenLoadBackup={() => openExportModal('import')}
+        />
+        {sharedOverlays}
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
+      
+      {/* Top Navigation & Global Calendar Bar (2025 - 2030) */}
+      <Navbar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        isDark={isDark}
+        setIsDark={setIsDark}
+        onResetDefaults={() => setIsResetConfirmOpen(true)}
+        onOpenExportImport={() => openExportModal('export')}
+        absGeral={globalSummary.absGeral}
+        activeMetaAbs={getOperationMetaForMonth(activeOperation, selectedMonthKey)}
+        activeOperationName={activeOperation?.nome}
+        operations={operations}
+        selectedOperationId={selectedOperationId}
+        onSelectOperation={handleSelectOperation}
+        selectedMonthKey={selectedMonthKey}
+        onSelectMonthKey={handleSelectMonthKey}
+        selectedPeriod={selectedPeriod}
+        onApplyPeriod={setSelectedPeriod}
+        periodOpenTrigger={periodOpenTrigger}
+        supervisorsList={currentSupervisors}
+        activeSupervisorView={activeSupervisorView}
+        onChangeSupervisorView={handleChangeSupervisorView}
+        pendingTransfersCount={visiblePendingTransfers.length}
+        onOpenTransferInbox={() => setIsTransferInboxOpen(true)}
+        onGoHome={() => setHasEnteredOperation(false)}
+      />
+
       {/* Main Container */}
       <main
         className={`flex-1 w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 transition-[max-width] duration-200 ${
           activeTab === 'base-apontamentos' && isMatrixWide ? 'max-w-[1640px]' : 'max-w-7xl'
         }`}
       >
-        {selectedPeriodDays && selectedPeriodDays.length > 0 && (
+        {selectedPeriod && periodSlots.length > 0 && (
           <div className="mb-5 px-4 py-2.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 flex flex-wrap items-center justify-between gap-3 text-xs animate-fade-in">
             <div className="flex items-center gap-2 text-[#005059] dark:text-teal-200">
               <CalendarRange className="w-4 h-4 text-[#006772] dark:text-[#2dd4bf] shrink-0" />
               <span>
-                Período filtrado:{' '}
+                {selectedPeriod.mode === 'cross-month' ? 'Período mesclado: ' : 'Período filtrado: '}
                 <strong className="font-mono">
-                  {formatPeriodSummary(selectedPeriodDays, selectedMonthKey)}
+                  {formatPeriodSummary(selectedPeriod, selectedMonthKey)}
                 </strong>{' '}
-                — Índices e tabelas exibem apenas os dias selecionados.
+                — Índices, gráficos e tabelas exibem apenas o intervalo selecionado.
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -1118,11 +1539,11 @@ export default function App() {
                 onClick={() => setPeriodOpenTrigger(c => c + 1)}
                 className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 text-[#006772] dark:text-[#2dd4bf] font-semibold hover:bg-teal-100/70 transition-colors cursor-pointer"
               >
-                Alterar Dias
+                Alterar Período
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedPeriodDays(null)}
+                onClick={() => setSelectedPeriod(null)}
                 className="h-8 px-3 rounded-lg bg-[#006772] text-white font-semibold hover:bg-[#005059] transition-colors cursor-pointer"
               >
                 Ver Mês Inteiro
@@ -1158,6 +1579,7 @@ export default function App() {
         
         {activeTab === 'abs-operador' && (
           <AbsOperatorView
+            operationName={activeOperation?.nome || 'Operação'}
             operators={activeOperationOperators}
             currentOperatorId={selectedOperatorId}
             onSelectOperator={handleSelectOperator}
@@ -1165,15 +1587,21 @@ export default function App() {
             monthlyDataByMonth={monthlyDataByMonth}
             onSelectMonthKey={handleSelectMonthKey}
             onUpdateDays={handleUpdateDays}
+            onUpdateOperatorPausas={handleUpdateOperatorPausas}
             onSave={handleSaveCurrent}
             onResetOperatorMonth={handleResetOperatorMonth}
             onApply6x1Schedule={handleApply6x1Schedule}
             selectedMonthKey={selectedMonthKey}
+            selectedPeriod={selectedPeriod}
             onOpenProfile={(op) => setProfileOperatorId(op.id)}
             onOpenTransfer={(op) => setTransferOperator(op)}
             onOpenEditOperator={(op) => setEditOperator(op)}
             onOpenEditSupervisor={(name, linkedCount) => setEditSupervisorTarget({ name, linkedCount })}
             operatorHistoryCount={operatorHistoryCounts[selectedOperatorId] || 0}
+            operatorHistoryEvents={operatorHistory[selectedOperatorId] || []}
+            delayFollowUps={delayFollowUps.filter(r => r.operatorId === selectedOperatorId)}
+            onOpenDelayFollowUpPage={() => setActiveTab('acompanhamento-atrasos')}
+            contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
           />
         )}
 
@@ -1191,6 +1619,7 @@ export default function App() {
             onOpenEditSupervisor={(name, linkedCount) => setEditSupervisorTarget({ name, linkedCount })}
             onClearMonthAbs={() => setIsClearMonthAbsConfirmOpen(true)}
             operatorHistoryCounts={operatorHistoryCounts}
+            contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
           />
         )}
 
@@ -1201,10 +1630,29 @@ export default function App() {
             onUpdateDays={handleUpdateDays}
             onSelectOperatorForAudit={handleSelectOperatorForAudit}
             selectedMonthKey={selectedMonthKey}
-            selectedPeriodDays={selectedPeriodDays}
+            selectedPeriod={selectedPeriod}
             onClearMonthAbs={() => setIsClearMonthAbsConfirmOpen(true)}
             isWide={isMatrixWide}
             onToggleWide={() => setIsMatrixWide(w => !w)}
+            contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
+          />
+        )}
+
+        {activeTab === 'acompanhamento-atrasos' && (
+          <DelayFollowUpView
+            operation={activeOperation}
+            operators={activeOperationOperators}
+            monthlyData={filteredMonthlyData}
+            selectedMonthKey={selectedMonthKey}
+            selectedPeriod={selectedPeriod}
+            supervisorsList={currentSupervisors}
+            activeSupervisorView={activeSupervisorView}
+            delayFollowUps={delayFollowUps}
+            operatorHistory={operatorHistory}
+            onAddDelayFollowUp={handleAddDelayFollowUp}
+            onUpdateJustificationStatus={handleUpdateDelayJustificationStatus}
+            onDeleteDelayFollowUp={handleDeleteDelayFollowUp}
+            onSelectOperatorForAudit={handleSelectOperatorForAudit}
           />
         )}
 
@@ -1217,7 +1665,7 @@ export default function App() {
             onSelectMonthKey={handleSelectMonthKey}
             onSelectOperatorForAudit={handleSelectOperatorForAudit}
             selectedMonthKey={selectedMonthKey}
-            selectedPeriodDays={selectedPeriodDays}
+            selectedPeriod={selectedPeriod}
           />
         )}
         </div>
@@ -1397,19 +1845,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Export & Import Modal */}
-      <ExportImportModal
-        isOpen={isExportModalOpen}
-        onClose={() => setIsExportModalOpen(false)}
-        operation={activeOperation}
-        operators={activeOperationOperators}
-        monthlyData={monthlyData}
-        onImportData={handleImportData}
-        selectedMonthKey={selectedMonthKey}
-        selectedPeriodDays={selectedPeriodDays}
-        operatorHistory={operatorHistory}
-        transferRequests={transferRequests}
-      />
+      {sharedOverlays}
 
       {/* Quiet Corporate Footer */}
       <footer className="border-t border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900 py-4 px-6 text-center text-xs text-slate-500 dark:text-slate-400">

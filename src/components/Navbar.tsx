@@ -1,5 +1,5 @@
 import React from 'react';
-import { Operation } from '../types/abs';
+import { Operation, PeriodFilterSelection } from '../types/abs';
 import {
   RotateCcw,
   Download,
@@ -23,10 +23,25 @@ import {
   parseMonthKey
 } from '../utils/calendar';
 import { PeriodCalendarPopover } from './PeriodCalendarPopover';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavbarProps {
-  activeTab: 'operacoes' | 'abs-operador' | 'operadores' | 'base-apontamentos' | 'painel-wfm';
-  setActiveTab: (tab: 'operacoes' | 'abs-operador' | 'operadores' | 'base-apontamentos' | 'painel-wfm') => void;
+  activeTab:
+    | 'operacoes'
+    | 'abs-operador'
+    | 'operadores'
+    | 'base-apontamentos'
+    | 'acompanhamento-atrasos'
+    | 'painel-wfm';
+  setActiveTab: (
+    tab:
+      | 'operacoes'
+      | 'abs-operador'
+      | 'operadores'
+      | 'base-apontamentos'
+      | 'acompanhamento-atrasos'
+      | 'painel-wfm'
+  ) => void;
   isDark: boolean;
   setIsDark: (dark: boolean) => void;
   onResetDefaults: () => void;
@@ -39,8 +54,8 @@ interface NavbarProps {
   onSelectOperation?: (id: string) => void;
   selectedMonthKey: string;
   onSelectMonthKey: (monthKey: string) => void;
-  selectedPeriodDays?: number[] | null;
-  onApplyPeriod?: (days: number[] | null) => void;
+  selectedPeriod?: PeriodFilterSelection | null;
+  onApplyPeriod?: (period: PeriodFilterSelection | null) => void;
   periodOpenTrigger?: number;
   supervisorsList?: string[];
   activeSupervisorView?: string;
@@ -58,6 +73,7 @@ const NAV_ITEMS: Array<{
   { id: 'abs-operador', label: 'ABS Operador' },
   { id: 'operadores', label: 'Operadores' },
   { id: 'base-apontamentos', label: 'Base Matriz' },
+  { id: 'acompanhamento-atrasos', label: 'Acomp. Atrasos' },
   { id: 'painel-wfm', label: 'Painel WFM' }
 ];
 
@@ -76,7 +92,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSelectOperation,
   selectedMonthKey,
   onSelectMonthKey,
-  selectedPeriodDays = null,
+  selectedPeriod = null,
   onApplyPeriod,
   periodOpenTrigger = 0,
   supervisorsList = [],
@@ -115,7 +131,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Zone 2: Clean Typographic Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6 h-full">
+          <nav className="hidden md:flex items-center gap-4 lg:gap-5 h-full">
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
               return (
@@ -147,6 +163,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className="hidden xl:inline">Restaurar</span>
             </button>
 
+            <PWAInstallButton variant="navbar" />
+
             <button
               type="button"
               onClick={() => setIsDark(!isDark)}
@@ -160,10 +178,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={onOpenExportImport}
-              className="h-9 px-4 flex items-center gap-2 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg btn-press whitespace-nowrap shrink-0 cursor-pointer"
+              title="Exportar relatórios ou carregar dados exportados anteriormente"
+              className="h-9 px-3.5 flex items-center gap-2 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg btn-press whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Exportar Dados</span>
+              <span className="hidden sm:inline">Exportar / Carregar</span>
             </button>
           </div>
         </div>
@@ -265,7 +284,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="sm:pl-2 sm:border-l border-slate-200 dark:border-slate-800">
                 <PeriodCalendarPopover
                   selectedMonthKey={selectedMonthKey}
-                  selectedPeriodDays={selectedPeriodDays}
+                  selectedPeriod={selectedPeriod}
                   onApplyPeriod={onApplyPeriod}
                   externalOpenTrigger={periodOpenTrigger}
                 />

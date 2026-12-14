@@ -11,11 +11,46 @@ export type StatusType =
   | 'folga'
   | 'suspensão';
 
+export interface BreakWindow {
+  inicio: string; // 'HH:MM'
+  fim: string; // 'HH:MM'
+}
+
+export interface OperatorPausasSchedule {
+  descanso1?: BreakWindow; // Pausa Descanso 1 (10 min)
+  lanche?: BreakWindow; // Pausa Lanche (20 min)
+  descanso2?: BreakWindow; // Pausa Descanso 2 (10 min)
+}
+
+export type BreakLogStatus = 'pendente' | 'realizada' | 'excedida';
+
+export interface DailyBreakEntry {
+  status: BreakLogStatus;
+  inicioReal?: string; // 'HH:MM'
+  fimReal?: string; // 'HH:MM'
+  duracaoMin?: number; // actual minutes taken
+}
+
+export interface DayPausasRecord {
+  descanso1?: DailyBreakEntry;
+  lanche?: DailyBreakEntry;
+  descanso2?: DailyBreakEntry;
+}
+
 export interface DayRecord {
   dia: number;
   status: StatusType;
   atraso: number; // in minutes
   abonoMin?: number; // missing minutes in 'abono' (generates ABS) or BH minutes in 'abono_legal' (no ABS)
+  sourceMonthKey?: string; // 'YYYY-MM' origin month when viewing cross-month periods
+  pausas?: DayPausasRecord; // daily NR-17 break registrations (10m, 20m, 10m)
+}
+
+export interface PeriodFilterSelection {
+  mode: 'single-month' | 'cross-month';
+  days?: number[]; // day numbers (1..31) when mode === 'single-month'
+  startDate?: string; // 'YYYY-MM-DD' when mode === 'cross-month'
+  endDate?: string; // 'YYYY-MM-DD' when mode === 'cross-month'
 }
 
 export interface Operation {
@@ -26,6 +61,7 @@ export interface Operation {
   metaAbs: number; // e.g. 0.03 (3.00%)
   monthlyMetas?: Record<string, number>; // per-month overrides keyed by 'YYYY-MM', e.g. { '2026-11': 0.035 }
   jornadaPadraoMin: number; // typically 370 min/dia (base ABS)
+  contabilizarAbsPausa?: boolean; // true = minutos excedidos nas pausas NR-17 somam no ABS
   descricao?: string;
   supervisores: string[];
 }
@@ -39,6 +75,7 @@ export interface Operator {
   jornadaMin: number; // typically 370 min/dia (base ABS)
   offDayOfWeek: number; // 1 = Dom, 2 = Seg, ..., 7 = Sáb
   operacaoId?: string; // id da operação vinculada (ex: 'caern')
+  pausas?: OperatorPausasSchedule; // horário programado das pausas NR-17 (10m, 20m, 10m)
 }
 
 export type PedagogicalMeasureType =
@@ -48,6 +85,15 @@ export type PedagogicalMeasureType =
   | 'suspensao';
 
 export type HistoryEventCategory = 'pedagogico' | 'transferencia' | 'horario';
+
+export interface OperatorAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl: string;
+  uploadedAt: string;
+}
 
 export interface OperatorHistoryEvent {
   id: string;
@@ -64,6 +110,37 @@ export interface OperatorHistoryEvent {
   fromSchedule?: string;
   toSchedule?: string;
   transferStatus?: 'pendente' | 'aceita' | 'recusada';
+  attachments?: OperatorAttachment[];
+  delayFollowUpId?: string;
+}
+
+export type DelayJustificationStatus = 'em_analise' | 'justificado' | 'injustificado';
+export type DelayFollowUpActionType =
+  | 'acompanhamento'
+  | 'feedback'
+  | 'advertencia_verbal'
+  | 'advertencia_escrita'
+  | 'suspensao';
+
+export interface DelayFollowUpRecord {
+  id: string;
+  operatorId: string;
+  operatorName: string;
+  operacaoId: string;
+  supervisor: string;
+  monthKey: string;
+  occurrenceDate: string; // YYYY-MM-DD
+  delayMinutes: number;
+  delayReason: string;
+  justificationStatus: DelayJustificationStatus;
+  supervisorNotes: string;
+  actionType: DelayFollowUpActionType;
+  feedbackSummary?: string;
+  suspensionDays?: number;
+  attachments?: OperatorAttachment[];
+  historyEventId?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface TransferRequest {
@@ -109,6 +186,7 @@ export interface OperatorStats {
   diasFolgaAniversario: number;
   diasBancoHorasIntegral: number;
   diasAfastamento: number;
+  minutosPausaExcedida: number;
 }
 
 export interface SupervisorStats {
@@ -136,5 +214,6 @@ export interface OperationSummary {
   totalFolgaAniversario: number;
   totalBancoHorasIntegral: number;
   totalAfastamentos: number;
+  totalMinutosPausaExcedida: number;
   supervisores: SupervisorStats[];
 }

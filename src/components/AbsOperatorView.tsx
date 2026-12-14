@@ -3,7 +3,12 @@ import {
   Operator,
   OperatorMonthlyData,
   DayRecord,
-  StatusType
+  StatusType,
+  PeriodFilterSelection,
+  OperatorPausasSchedule,
+  DelayFollowUpRecord,
+  OperatorHistoryEvent,
+  OperatorAttachment
 } from '../types/abs';
 import {
   STATUS_OPTIONS
@@ -11,11 +16,14 @@ import {
 import {
   formatMonthLabel,
   getMonthWeekends,
+  getSlotKey,
   getWeekdayAbbr,
+  isCrossMonthPeriod,
   isWeekendDate,
   parseMonthKey,
   WeekendFolgaMode
 } from '../utils/calendar';
+import { formatPeriodSummary } from './PeriodCalendarPopover';
 import {
   calculateDayAbs,
   calculateOperatorStats,
@@ -24,7 +32,22 @@ import {
   formatPercent
 } from '../utils/calculations';
 import { computeMonthlyTrend } from '../utils/history';
+import {
+  BREAK_DEFINITIONS,
+  BreakKey,
+  formatSchedulePausasCompact,
+  getDayBreakExceededMinutes,
+  getNextQuickBreakEntry,
+  isWorkingDayForBreaks
+} from '../utils/pausas';
+import { downloadAttachmentFile, formatAttachmentSize } from '../utils/attachments';
+import {
+  exportDelayFollowUpDossierHtml,
+  exportDelayFollowUpPdfReport
+} from '../utils/followUpReport';
 import { AbsTrendChart } from './AbsTrendChart';
+import { OperatorBreaksPanel } from './OperatorBreaksPanel';
+import { AttachmentPreviewModal } from './AttachmentPreviewModal';
 import {
   Save,
   Eraser,
@@ -41,19 +64,31 @@ import {
   Target,
   ClipboardList,
   ArrowRightLeft,
-  Edit2
+  Edit2,
+  Paperclip,
+  Download,
+  Eye,
+  FileArchive,
+  ClipboardCheck,
+  MessageSquare,
+  AlertTriangle,
+  FileWarning,
+  ShieldAlert
 } from 'lucide-react';
 
 interface AbsOperatorViewProps {
+  operationName?: string;
   operators: Operator[];
   currentOperatorId: string;
   onSelectOperator: (id: string) => void;
   monthlyData: Record<string, OperatorMonthlyData>;
   onUpdateDays: (operatorId: string, dias: DayRecord[]) => void;
+  onUpdateOperatorPausas?: (operatorId: string, pausas: OperatorPausasSchedule) => void;
   onSave: () => void;
   onResetOperatorMonth: (operatorId: string) => void;
   onApply6x1Schedule: (operatorId: string, mode?: WeekendFolgaMode) => void;
   selectedMonthKey: string;
+  selectedPeriod?: PeriodFilterSelection | null;
   monthlyDataByMonth?: Record<string, Record<string, OperatorMonthlyData>>;
   onSelectMonthKey?: (monthKey: string) => void;
   onOpenProfile?: (operator: Operator) => void;
@@ -61,34 +96,52 @@ interface AbsOperatorViewProps {
   onOpenEditOperator?: (operator: Operator) => void;
   onOpenEditSupervisor?: (supervisorName: string, linkedCount: number) => void;
   operatorHistoryCount?: number;
+  operatorHistoryEvents?: OperatorHistoryEvent[];
+  delayFollowUps?: DelayFollowUpRecord[];
+  onOpenDelayFollowUpPage?: () => void;
+  contabilizarAbsPausa?: boolean;
 }
 
 export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
+  operationName = 'Operação',
   operators,
   currentOperatorId,
   onSelectOperator,
   monthlyData,
   onUpdateDays,
+  onUpdateOperatorPausas,
   onSave,
   onResetOperatorMonth,
   onApply6x1Schedule,
   selectedMonthKey,
+  selectedPeriod = null,
   monthlyDataByMonth,
   onSelectMonthKey,
   onOpenProfile,
   onOpenTransfer,
   onOpenEditOperator,
   onOpenEditSupervisor,
-  operatorHistoryCount = 0
+  operatorHistoryCount = 0,
+  operatorHistoryEvents = [],
+  delayFollowUps = [],
+  onOpenDelayFollowUpPage,
+  contabilizarAbsPausa = false
 }) => {
   const { year, month } = parseMonthKey(selectedMonthKey);
   const monthLabel = formatMonthLabel(selectedMonthKey);
+  const isCrossMonth = isCrossMonthPeriod(selectedPeriod);
+  const periodLabel = useMemo(
+    () => (selectedPeriod ? formatPeriodSummary(selectedPeriod, selectedMonthKey) : monthLabel),
+    [selectedPeriod, selectedMonthKey, monthLabel]
+  );
   const monthWeekends = useMemo(() => getMonthWeekends(year, month), [year, month]);
   const [selectedSupervisor, setSelectedSupervisor] = useState<string>('todos');
   const [opSearchTerm, setOpSearchTerm] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [dayFilter, setDayFilter] = useState<'todos' | 'desvios' | 'faltas' | 'abonos' | 'folgas' | 'fds'>('todos');
-  const [focusedDay, setFocusedDay] = useState<number | null>(null);
+  const [focusedDay, setFocusedDay] = useState<string | null>(null);
+  const [selectedBreakSlotKey, setSelectedBreakSlotKey] = useState<string | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<OperatorAttachment | null>(null);
 
   // List of distinct supervisors from current operators
   const availableSupervisors = useMemo(() => {
@@ -153,14 +206,14 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
   // Real-time calculations
   const operatorStats = useMemo(() => {
-    return calculateOperatorStats(dias, operator?.jornadaMin || 370);
-  }, [dias, operator?.jornadaMin]);
+    return calculateOperatorStats(dias, operator?.jornadaMin || 370, contabilizarAbsPausa);
+  }, [dias, operator?.jornadaMin, contabilizarAbsPausa]);
 
   // Supervisor ABS
   const supervisorStats = useMemo(() => {
     if (!operator) return null;
-    return calculateSupervisorStats(operator.supervisor, operators, monthlyData);
-  }, [operator, operators, monthlyData]);
+    return calculateSupervisorStats(operator.supervisor, operators, monthlyData, contabilizarAbsPausa);
+  }, [operator, operators, monthlyData, contabilizarAbsPausa]);
 
   // Show temporary toast feedback
   const showToast = (msg: string) => {
@@ -168,10 +221,10 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Handlers for updating row data
-  const handleStatusChange = (diaNum: number, newStatus: StatusType) => {
+  // Handlers for updating row data (keyed by sourceMonthKey + dia so cross-month dates never collide)
+  const handleStatusChange = (slotKey: string, newStatus: StatusType) => {
     const updated = dias.map(d => {
-      if (d.dia === diaNum) {
+      if (getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia) === slotKey) {
         if (newStatus === 'dia ok/atraso') {
           return {
             ...d,
@@ -201,10 +254,10 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     onUpdateDays(operator.id, updated);
   };
 
-  const handleAtrasoChange = (diaNum: number, minutes: number) => {
+  const handleAtrasoChange = (slotKey: string, minutes: number) => {
     const validMinutes = Math.max(0, Math.min(operator.jornadaMin, minutes || 0));
     const updated = dias.map(d => {
-      if (d.dia === diaNum) {
+      if (getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia) === slotKey) {
         return {
           ...d,
           atraso: validMinutes,
@@ -218,14 +271,14 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
   };
 
   const handleAbonoWorkedChange = (
-    diaNum: number,
+    slotKey: string,
     workedMinutes: number,
     targetStatus: 'abono' | 'abono_legal' = 'abono'
   ) => {
     const validWorked = Math.max(0, Math.min(operator.jornadaMin, workedMinutes || 0));
     const nextAbono = Math.max(0, operator.jornadaMin - validWorked);
     const updated = dias.map(d => {
-      if (d.dia === diaNum) {
+      if (getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia) === slotKey) {
         return {
           ...d,
           status: targetStatus as StatusType,
@@ -239,9 +292,9 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
   };
 
   // Quick single-day presets
-  const handleSetRowQuick = (diaNum: number, status: StatusType, atraso: number = 0, abonoMin?: number) => {
+  const handleSetRowQuick = (slotKey: string, status: StatusType, atraso: number = 0, abonoMin?: number) => {
     const updated = dias.map(d => {
-      if (d.dia !== diaNum) return d;
+      if (getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia) !== slotKey) return d;
       if (status === 'abono' || status === 'abono_legal') {
         const defaultAbono = abonoMin !== undefined
           ? Math.max(0, Math.min(operator.jornadaMin, abonoMin))
@@ -249,6 +302,23 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         return { ...d, status, atraso: 0, abonoMin: defaultAbono };
       }
       return { ...d, status, atraso, abonoMin: undefined };
+    });
+    onUpdateDays(operator.id, updated);
+  };
+
+  // Toggle a single break (D1 10m, Lanche 20m, D2 10m) directly from a day row
+  const handleToggleRowBreak = (slotKey: string, breakKey: BreakKey) => {
+    setSelectedBreakSlotKey(slotKey);
+    const updated = dias.map(d => {
+      if (getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia) !== slotKey) return d;
+      const nextEntry = getNextQuickBreakEntry(breakKey, d.pausas?.[breakKey], operator.pausas);
+      return {
+        ...d,
+        pausas: {
+          ...(d.pausas || {}),
+          [breakKey]: nextEntry
+        }
+      };
     });
     onUpdateDays(operator.id, updated);
   };
@@ -302,12 +372,13 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [currentFilteredIndex, operatorsBySupervisor]);
 
-  // Jump to specific day row in the table
-  const handleScrollToDay = (diaNum: number) => {
-    setFocusedDay(diaNum);
+  // Jump to specific day row in the table (and sync active day in break panel)
+  const handleScrollToDay = (slotKey: string) => {
+    setFocusedDay(slotKey);
+    setSelectedBreakSlotKey(slotKey);
     setDayFilter('todos');
     setTimeout(() => {
-      const el = document.getElementById(`dia-row-${diaNum}`);
+      const el = document.getElementById(`dia-row-${slotKey}`);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
@@ -340,9 +411,12 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         d.status === 'banco_horas_integral' ||
         d.status === 'afastamento'
     ).length;
-    const fds = dias.filter(d => isWeekendDate(year, month, d.dia)).length;
+    const fds = dias.filter(d => {
+      const parsed = parseMonthKey(d.sourceMonthKey || selectedMonthKey);
+      return isWeekendDate(parsed.year, parsed.month, d.dia);
+    }).length;
     return { desvios, faltas, abonos, folgas, fds };
-  }, [dias, year, month]);
+  }, [dias, selectedMonthKey]);
 
   // Filtered days list for the table
   const displayedDias = useMemo(() => {
@@ -379,10 +453,13 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
       );
     }
     if (dayFilter === 'fds') {
-      return dias.filter(d => isWeekendDate(year, month, d.dia));
+      return dias.filter(d => {
+        const parsed = parseMonthKey(d.sourceMonthKey || selectedMonthKey);
+        return isWeekendDate(parsed.year, parsed.month, d.dia);
+      });
     }
     return dias;
-  }, [dias, dayFilter, year, month]);
+  }, [dias, dayFilter, selectedMonthKey]);
 
   // Target WFM benchmark 3% metrics for the active operator
   const targetAbsThreshold = 0.03; // 3.00%
@@ -616,6 +693,14 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                   {operator.jornadaMin}m/dia
                 </span>
               </div>
+            </div>
+
+            {/* Compact NR-17 Breaks Schedule Summary */}
+            <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-400 font-medium shrink-0">Pausas (10/20/10):</span>
+              <span className="font-mono font-semibold text-[#006772] dark:text-[#2dd4bf] truncate">
+                {formatSchedulePausasCompact(operator.pausas)}
+              </span>
             </div>
           </div>
 
@@ -852,13 +937,30 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
       </div>
 
+      {/* NR-17 Break Registration Panel (Descanso 1 10m, Lanche 20m, Descanso 2 10m) */}
+      {onUpdateOperatorPausas && (
+        <OperatorBreaksPanel
+          operator={operator}
+          dias={dias}
+          selectedMonthKey={selectedMonthKey}
+          isCrossMonth={isCrossMonth}
+          periodLabel={periodLabel}
+          selectedSlotKey={selectedBreakSlotKey}
+          onSelectSlotKey={setSelectedBreakSlotKey}
+          onUpdateOperatorPausas={onUpdateOperatorPausas}
+          onUpdateDays={onUpdateDays}
+          onToast={showToast}
+          contabilizarAbsPausa={contabilizarAbsPausa}
+        />
+      )}
+
       {/* Bar 3: Interactive Month Day Strip */}
       <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
             <CalendarDays className="w-4 h-4 text-[#006772] dark:text-[#2dd4bf]" />
             <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-              Mapa de {monthLabel} · {totalDays} dias ({totalDays - operatorStats.diasFolga} escalados · {operatorStats.diasFolga} folgas)
+              Mapa de {periodLabel} · {totalDays} dias ({totalDays - operatorStats.diasFolga} escalados · {operatorStats.diasFolga} folgas)
             </span>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -866,10 +968,20 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-7 sm:grid-cols-10 md:grid-cols-15 lg:flex lg:gap-1 gap-1">
+        <div
+          className={`grid grid-cols-7 sm:grid-cols-10 md:grid-cols-15 gap-1 ${
+            dias.length <= 31 ? 'lg:flex lg:gap-1' : ''
+          }`}
+        >
           {dias.map((d) => {
-            const weekdayName = getWeekdayAbbr(year, month, d.dia);
-            const isWeekend = isWeekendDate(year, month, d.dia);
+            const rowMonthKey = d.sourceMonthKey || selectedMonthKey;
+            const parsed = parseMonthKey(rowMonthKey);
+            const slotKey = getSlotKey(rowMonthKey, d.dia);
+            const weekdayName = getWeekdayAbbr(parsed.year, parsed.month, d.dia);
+            const isWeekend = isWeekendDate(parsed.year, parsed.month, d.dia);
+            const dayText = isCrossMonth
+              ? `${d.dia.toString().padStart(2, '0')}/${String(parsed.month).padStart(2, '0')}`
+              : d.dia.toString().padStart(2, '0');
 
             let dotColor = 'bg-[#006772]';
             if (d.status === 'dia ok/atraso') dotColor = 'bg-[#d89627]';
@@ -883,27 +995,28 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
             if (d.status === 'suspensão') dotColor = 'bg-purple-500';
             if (d.status === 'folga') dotColor = 'bg-slate-400';
 
+            const datePrefix = `${d.dia.toString().padStart(2, '0')}/${String(parsed.month).padStart(2, '0')}`;
             const dotTitle =
               d.status === 'abono'
-                ? `Dia ${d.dia} (${weekdayName}) — Declaração / Horas Faltantes (${d.abonoMin || 0} min faltantes — gera ABS)`
+                ? `${datePrefix} (${weekdayName}) — Declaração / Horas Faltantes (${d.abonoMin || 0} min faltantes — gera ABS)`
                 : d.status === 'abono_legal'
-                ? `Dia ${d.dia} (${weekdayName}) — Abono Legal BH (${d.abonoMin || 0} min BH — sem ABS)`
+                ? `${datePrefix} (${weekdayName}) — Abono Legal BH (${d.abonoMin || 0} min BH — sem ABS)`
                 : d.status === 'banco_horas_integral'
-                ? `Dia ${d.dia} (${weekdayName}) — Banco de Horas Integral (sem ABS)`
+                ? `${datePrefix} (${weekdayName}) — Banco de Horas Integral (sem ABS)`
                 : d.status === 'folga_aniversario'
-                ? `Dia ${d.dia} (${weekdayName}) — Folga Aniversário (sem ABS)`
+                ? `${datePrefix} (${weekdayName}) — Folga Aniversário (sem ABS)`
                 : d.status === 'afastamento'
-                ? `Dia ${d.dia} (${weekdayName}) — Afastamento (sem ABS)`
-                : `Dia ${d.dia} (${weekdayName}) — Status: ${d.status}${d.atraso > 0 ? ` (${d.atraso} min)` : ''}`;
+                ? `${datePrefix} (${weekdayName}) — Afastamento (sem ABS)`
+                : `${datePrefix} (${weekdayName}) — Status: ${d.status}${d.atraso > 0 ? ` (${d.atraso} min)` : ''}`;
 
             return (
               <button
-                key={d.dia}
+                key={slotKey}
                 type="button"
-                onClick={() => handleScrollToDay(d.dia)}
+                onClick={() => handleScrollToDay(slotKey)}
                 title={dotTitle}
-                className={`lg:flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-lg border text-center btn-press cursor-pointer ${
-                  focusedDay === d.dia
+                className={`${dias.length <= 31 ? 'lg:flex-1 ' : ''}flex flex-col items-center justify-center py-1.5 px-1 rounded-lg border text-center btn-press cursor-pointer ${
+                  focusedDay === slotKey
                     ? 'ring-2 ring-[#006772] bg-teal-50 dark:bg-teal-950 border-[#006772]'
                     : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800'
                 }`}
@@ -911,7 +1024,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                 <span className={`text-[10px] font-bold font-mono tabular-nums ${
                   isWeekend ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300'
                 }`}>
-                  {d.dia.toString().padStart(2, '0')}
+                  {dayText}
                 </span>
                 <span className={`text-[9px] font-medium ${
                   isWeekend ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'
@@ -932,7 +1045,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-              Folha de Apontamento Mensal · {monthLabel}
+              Folha de Apontamento · {periodLabel}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Exibindo {displayedDias.length} de {totalDays} dias
@@ -944,7 +1057,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
               type="button"
               onClick={() => {
                 onSave();
-                showToast(`Apontamentos de ${operator.nome} (${monthLabel}) salvos com sucesso!`);
+                showToast(`Apontamentos de ${operator.nome} (${periodLabel}) salvos com sucesso!`);
               }}
               className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors cursor-pointer"
             >
@@ -964,12 +1077,17 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
             <button
               type="button"
+              disabled={isCrossMonth}
               onClick={() => {
                 onApply6x1Schedule(operator.id, 'auto');
-                showToast(`Escala 6x1 de ${monthLabel} (${totalDays} dias) aplicada!`);
+                showToast(`Escala 6x1 de ${monthLabel} aplicada!`);
               }}
-              title="Aplica automaticamente a escala 6x1 pelos finais de semana reais do mês"
-              className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+              title={
+                isCrossMonth
+                  ? 'Disponível ao visualizar um único mês'
+                  : 'Aplica automaticamente a escala 6x1 pelos finais de semana reais do mês'
+              }
+              className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-45 rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               <CalendarCheck className="w-3.5 h-3.5 text-slate-500" />
               <span>Escala 6x1</span>
@@ -977,24 +1095,34 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
             <button
               type="button"
+              disabled={isCrossMonth}
               onClick={() => {
                 onApply6x1Schedule(operator.id, '3-dom');
-                showToast(`3 folgas de FDS aplicadas em ${monthLabel} (${totalDays - 3} dias escalados).`);
+                showToast(`3 folgas de FDS aplicadas em ${monthLabel}.`);
               }}
-              title="Aplica 3 folgas de final de semana neste mês"
-              className="h-9 inline-flex items-center px-3 text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800/60 rounded-lg transition-colors cursor-pointer"
+              title={
+                isCrossMonth
+                  ? 'Disponível ao visualizar um único mês'
+                  : 'Aplica 3 folgas de final de semana neste mês'
+              }
+              className="h-9 inline-flex items-center px-3 text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800/60 disabled:opacity-45 rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               3 Folgas FDS
             </button>
 
             <button
               type="button"
+              disabled={isCrossMonth}
               onClick={() => {
                 onApply6x1Schedule(operator.id, '4-dom');
                 showToast(`Até 4 folgas de FDS aplicadas em ${monthLabel}.`);
               }}
-              title="Aplica até 4 folgas de final de semana neste mês"
-              className="h-9 inline-flex items-center px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+              title={
+                isCrossMonth
+                  ? 'Disponível ao visualizar um único mês'
+                  : 'Aplica até 4 folgas de final de semana neste mês'
+              }
+              className="h-9 inline-flex items-center px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-45 rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               4 Folgas FDS
             </button>
@@ -1002,15 +1130,15 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (window.confirm(`Deseja limpar todos os apontamentos de ${monthLabel} de ${operator.nome}? Os dias escalados voltarão para 'dia ok' e atrasos para 0.`)) {
+                if (window.confirm(`Deseja limpar todos os apontamentos de ${periodLabel} de ${operator.nome}? Os dias escalados voltarão para 'dia ok' e atrasos para 0.`)) {
                   onResetOperatorMonth(operator.id);
-                  showToast('Mês do operador reiniciado.');
+                  showToast('Período do operador reiniciado.');
                 }
               }}
               className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 rounded-lg transition-colors cursor-pointer"
             >
               <Eraser className="w-3.5 h-3.5" />
-              <span>Limpar Mês</span>
+              <span>{isCrossMonth ? 'Limpar Período' : 'Limpar Mês'}</span>
             </button>
           </div>
         </div>
@@ -1101,8 +1229,11 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                 <th className="py-3 px-4 w-72 text-center border-r border-[#00383f]">
                   Ocorrência / Minutos
                 </th>
-                <th className="py-3 px-4 w-36 text-right border-r border-[#00383f]">
+                <th className="py-3 px-4 w-32 text-right border-r border-[#00383f]">
                   ABS Diário
+                </th>
+                <th className="py-3 px-3 w-36 text-center border-r border-[#00383f]">
+                  Pausas (10/20/10)
                 </th>
                 <th className="py-3 px-4 text-center">
                   Ações Rápidas
@@ -1111,17 +1242,31 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
               {displayedDias.map((d) => {
-                const weekdayName = getWeekdayAbbr(year, month, d.dia);
-                const isWeekend = isWeekendDate(year, month, d.dia);
+                const rowMonthKey = d.sourceMonthKey || selectedMonthKey;
+                const parsed = parseMonthKey(rowMonthKey);
+                const slotKey = getSlotKey(rowMonthKey, d.dia);
+                const weekdayName = getWeekdayAbbr(parsed.year, parsed.month, d.dia);
+                const isWeekend = isWeekendDate(parsed.year, parsed.month, d.dia);
                 const validAbono = Math.max(0, Math.min(operator.jornadaMin, Number(d.abonoMin) || 0));
                 const workedMinAbono = Math.max(0, operator.jornadaMin - validAbono);
-                const dailyAbs = calculateDayAbs(d.status, d.atraso, operator.jornadaMin, validAbono);
-                const isTargetRow = focusedDay === d.dia;
+                const extraPausaMin = getDayBreakExceededMinutes(d);
+                const dailyAbs = calculateDayAbs(
+                  d.status,
+                  d.atraso,
+                  operator.jornadaMin,
+                  validAbono,
+                  extraPausaMin,
+                  contabilizarAbsPausa
+                );
+                const isTargetRow = focusedDay === slotKey;
+                const dayCellText = isCrossMonth
+                  ? `${d.dia.toString().padStart(2, '0')}/${String(parsed.month).padStart(2, '0')}`
+                  : d.dia.toString().padStart(2, '0');
 
                 return (
                   <tr
-                    id={`dia-row-${d.dia}`}
-                    key={d.dia}
+                    id={`dia-row-${slotKey}`}
+                    key={slotKey}
                     className={`transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/50 ${
                       isTargetRow
                         ? 'bg-teal-100/80 dark:bg-teal-950/70 ring-2 ring-[#006772]'
@@ -1148,7 +1293,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     <td className="py-2 px-3 text-center border-r border-slate-100 dark:border-slate-800">
                       <div className="flex items-center justify-center gap-1.5 font-mono tabular-nums">
                         <span className="font-bold text-slate-800 dark:text-slate-200">
-                          {d.dia.toString().padStart(2, '0')}
+                          {dayCellText}
                         </span>
                         <span
                           className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
@@ -1166,7 +1311,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     <td className="py-1.5 px-3 border-r border-slate-100 dark:border-slate-800">
                       <select
                         value={d.status}
-                        onChange={(e) => handleStatusChange(d.dia, e.target.value as StatusType)}
+                        onChange={(e) => handleStatusChange(slotKey, e.target.value as StatusType)}
                         className={`w-full h-8 px-2.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${getStatusBadgeClass(
                           d.status
                         )}`}
@@ -1200,7 +1345,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                               value={workedMinAbono}
                               onChange={(e) =>
                                 handleAbonoWorkedChange(
-                                  d.dia,
+                                  slotKey,
                                   parseInt(e.target.value, 10) || 0,
                                   d.status as 'abono' | 'abono_legal'
                                 )
@@ -1220,7 +1365,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                                   type="button"
                                   onClick={() =>
                                     handleAbonoWorkedChange(
-                                      d.dia,
+                                      slotKey,
                                       Math.min(operator.jornadaMin, mins),
                                       d.status as 'abono' | 'abono_legal'
                                     )
@@ -1271,7 +1416,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                             max={operator.jornadaMin}
                             value={d.status === 'dia ok/atraso' ? d.atraso : 0}
                             disabled={d.status !== 'dia ok/atraso'}
-                            onChange={(e) => handleAtrasoChange(d.dia, parseInt(e.target.value) || 0)}
+                            onChange={(e) => handleAtrasoChange(slotKey, parseInt(e.target.value) || 0)}
                             className={`w-20 text-center font-mono h-7 px-2 text-xs rounded border transition-colors ${
                               d.status === 'dia ok/atraso'
                                 ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 font-bold border-amber-300 dark:border-amber-700'
@@ -1285,7 +1430,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                             <div className="flex items-center gap-0.5 ml-1">
                               <button
                                 type="button"
-                                onClick={() => handleAtrasoChange(d.dia, d.atraso + 15)}
+                                onClick={() => handleAtrasoChange(slotKey, d.atraso + 15)}
                                 className="px-1.5 py-0.5 text-[10px] font-mono bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 text-amber-900 dark:text-amber-200 rounded cursor-pointer"
                                 title="+15 minutos"
                               >
@@ -1293,7 +1438,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleAtrasoChange(d.dia, d.atraso + 30)}
+                                onClick={() => handleAtrasoChange(slotKey, d.atraso + 30)}
                                 className="px-1.5 py-0.5 text-[10px] font-mono bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 text-amber-900 dark:text-amber-200 rounded cursor-pointer"
                                 title="+30 minutos"
                               >
@@ -1315,6 +1460,11 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                           <span className="text-[10px] text-orange-600 dark:text-orange-400 font-sans block">
                             {validAbono}m falt. · {workedMinAbono}m trab.
                           </span>
+                          {contabilizarAbsPausa && extraPausaMin > 0 && (
+                            <span className="text-[10px] text-amber-700 dark:text-amber-300 font-sans block">
+                              +{extraPausaMin}m pausa (ABS)
+                            </span>
+                          )}
                         </div>
                       ) : d.status === 'abono_legal' ? (
                         dailyAbs === null ? (
@@ -1323,12 +1473,23 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                           </span>
                         ) : (
                           <div>
-                            <span className="text-cyan-700 dark:text-cyan-300 font-bold block">
-                              0.00%
+                            <span
+                              className={`font-bold block ${
+                                dailyAbs > 0
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-cyan-700 dark:text-cyan-300'
+                              }`}
+                            >
+                              {(dailyAbs * 100).toFixed(2)}%
                             </span>
                             <span className="text-[10px] text-cyan-600 dark:text-cyan-400 font-sans block">
                               {validAbono}m BH · {workedMinAbono}m trab.
                             </span>
+                            {contabilizarAbsPausa && extraPausaMin > 0 && (
+                              <span className="text-[10px] text-amber-700 dark:text-amber-300 font-sans block">
+                                +{extraPausaMin}m pausa (ABS)
+                              </span>
+                            )}
                           </div>
                         )
                       ) : d.status === 'banco_horas_integral' ? (
@@ -1356,9 +1517,54 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                           100.00%
                         </span>
                       ) : (
-                        <span className="text-amber-700 dark:text-amber-400 font-bold">
-                          {(dailyAbs * 100).toFixed(2)}%
-                        </span>
+                        <div>
+                          <span className="text-amber-700 dark:text-amber-400 font-bold block">
+                            {(dailyAbs * 100).toFixed(2)}%
+                          </span>
+                          {contabilizarAbsPausa && extraPausaMin > 0 && (
+                            <span className="text-[10px] text-amber-700 dark:text-amber-300 font-sans block">
+                              +{extraPausaMin}m pausa (ABS)
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+
+                    {/* Pausas NR-17 (D1 10m / L 20m / D2 10m) */}
+                    <td className="py-1.5 px-2 text-center border-r border-slate-100 dark:border-slate-800">
+                      {isWorkingDayForBreaks(d.status) ? (
+                        <div className="flex items-center justify-center gap-1">
+                          {BREAK_DEFINITIONS.map((def) => {
+                            const entry = d.pausas?.[def.key];
+                            const bStatus = entry?.status || 'pendente';
+                            const durText = entry?.duracaoMin ?? def.durationMin;
+                            return (
+                              <button
+                                key={def.key}
+                                type="button"
+                                onClick={() => handleToggleRowBreak(slotKey, def.key)}
+                                title={`${def.label} (${def.durationMin} min) — ${
+                                  bStatus === 'realizada'
+                                    ? `Realizada (${durText}m)`
+                                    : bStatus === 'excedida'
+                                    ? `Excedida (${durText}m)`
+                                    : 'Pendente (clique para registrar)'
+                                }`}
+                                className={`px-1.5 py-1 text-[10px] font-mono font-bold rounded transition-colors cursor-pointer ${
+                                  bStatus === 'realizada'
+                                    ? 'bg-[#006772] text-white'
+                                    : bStatus === 'excedida'
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-teal-100 dark:hover:bg-teal-950/60'
+                                }`}
+                              >
+                                {def.code}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span className="text-slate-300 dark:text-slate-600 font-mono text-[11px]">—</span>
                       )}
                     </td>
 
@@ -1367,7 +1573,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                       <div className="flex items-center justify-center gap-1 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'dia ok', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'dia ok', 0)}
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'dia ok'
                               ? 'bg-[#006772] text-white font-bold'
@@ -1379,7 +1585,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'abono', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'abono', 0)}
                           title="Abono por declaração médica/universidade (horas faltantes geram ABS)"
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'abono'
@@ -1392,7 +1598,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'abono_legal', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'abono_legal', 0)}
                           title="Abono Legal — Saída antecipada programada com Banco de Horas (não gera ABS)"
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'abono_legal'
@@ -1405,7 +1611,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'banco_horas_integral', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'banco_horas_integral', 0)}
                           title="Banco de Horas Integral (não gera ABS)"
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'banco_horas_integral'
@@ -1418,7 +1624,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'folga_aniversario', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'folga_aniversario', 0)}
                           title="Folga Aniversário (não gera ABS)"
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'folga_aniversario'
@@ -1431,7 +1637,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'afastamento', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'afastamento', 0)}
                           title="Afastamento médico/licença (não gera ABS)"
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'afastamento'
@@ -1444,7 +1650,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'folga', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'folga', 0)}
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'folga'
                               ? 'bg-slate-700 text-white font-bold'
@@ -1456,7 +1662,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'falta', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'falta', 0)}
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'falta'
                               ? 'bg-rose-700 text-white font-bold'
@@ -1468,7 +1674,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleSetRowQuick(d.dia, 'atestado', 0)}
+                          onClick={() => handleSetRowQuick(slotKey, 'atestado', 0)}
                           className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
                             d.status === 'atestado'
                               ? 'bg-blue-700 text-white font-bold'
@@ -1491,19 +1697,22 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         <div className="bg-[#00383f] text-white border-t border-[#002e33] grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-white/10">
           <div className="p-5">
             <span className="text-[11px] font-semibold text-teal-200/80 block uppercase tracking-wider">
-              Minutos Perdidos no Mês
+              {selectedPeriod ? 'Minutos Perdidos no Período' : 'Minutos Perdidos no Mês'}
             </span>
             <div className="font-display text-2xl font-bold font-mono tabular-nums text-white mt-1">
               {operatorStats.minutosPerdidos.toLocaleString('pt-BR')} min
             </div>
             <span className="text-xs text-teal-200/75 mt-0.5 block font-mono">
               Equivalente a {formatMinutesToHours(operatorStats.minutosPerdidos)}
+              {contabilizarAbsPausa && operatorStats.minutosPausaExcedida > 0
+                ? ` · +${operatorStats.minutosPausaExcedida}m pausa`
+                : ''}
             </span>
           </div>
 
           <div className="p-5">
             <span className="text-[11px] font-semibold text-teal-200/80 block uppercase tracking-wider">
-              Minutos Escalados no Mês
+              {selectedPeriod ? 'Minutos Escalados no Período' : 'Minutos Escalados no Mês'}
             </span>
             <div className="font-display text-2xl font-bold font-mono tabular-nums text-white mt-1">
               {operatorStats.minutosEscalados.toLocaleString('pt-BR')} min
@@ -1516,7 +1725,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
           <div className="p-5 bg-[#005059]">
             <span className="text-[11px] font-semibold text-teal-100 block uppercase tracking-wider">
-              ABS Consolidado do Mês
+              {selectedPeriod ? 'ABS Consolidado do Período' : 'ABS Consolidado do Mês'}
             </span>
             <div className="font-display text-2xl font-extrabold font-mono tabular-nums text-white mt-1">
               {formatPercent(operatorStats.absMensal)}
@@ -1529,18 +1738,246 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
 
       </section>
 
+      {/* Saved Delay Follow-Ups, Feedbacks, Advertências & Attached Documents for this Operator */}
+      {operator && (
+        <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-[#006772] dark:text-[#2dd4bf]" />
+                <span>Acompanhamento de Atrasos, Feedbacks e Documentos · {operator.nome}</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Registros preenchidos pela supervisão e documentos anexados salvos neste colaborador ({delayFollowUps.length} acompanhamento(s) · {operatorHistoryEvents.filter(e => e.category === 'pedagogico').length} medida(s) pedagógica(s)).
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {onOpenDelayFollowUpPage && (
+                <button
+                  type="button"
+                  onClick={onOpenDelayFollowUpPage}
+                  className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 rounded-lg cursor-pointer"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  <span>Preencher Acompanhamento</span>
+                </button>
+              )}
+              {onOpenProfile && (
+                <button
+                  type="button"
+                  onClick={() => onOpenProfile(operator)}
+                  className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 rounded-lg cursor-pointer"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>Novo Feedback / Advertência</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void exportDelayFollowUpPdfReport({
+                    operationName,
+                    supervisorName: operator.supervisor,
+                    monthKey: selectedMonthKey,
+                    followUps: delayFollowUps,
+                    historyEvents: operatorHistoryEvents,
+                    operators: [operator],
+                    singleOperatorName: operator.nome
+                  })
+                }
+                className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar PDF (c/ Anexos)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportDelayFollowUpDossierHtml({
+                    operationName,
+                    supervisorName: operator.supervisor,
+                    monthKey: selectedMonthKey,
+                    followUps: delayFollowUps,
+                    historyEvents: operatorHistoryEvents,
+                    operators: [operator],
+                    singleOperatorName: operator.nome
+                  })
+                }
+                className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#005059] hover:bg-[#003e45] rounded-lg cursor-pointer"
+              >
+                <FileArchive className="w-3.5 h-3.5 text-[#f0ad35]" />
+                <span>Dossiê c/ Documentos</span>
+              </button>
+            </div>
+          </div>
+
+          {delayFollowUps.length === 0 &&
+          operatorHistoryEvents.filter((e) => e.category === 'pedagogico').length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">
+              Nenhum acompanhamento de atraso, feedback ou documento anexado para {operator.nome} até o momento.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {delayFollowUps.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                        {rec.occurrenceDate.split('-').reverse().join('/')} · {rec.delayMinutes} min de atraso
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {rec.delayReason}
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#006772] dark:text-[#2dd4bf]">
+                      {rec.actionType === 'feedback'
+                        ? 'Feedback'
+                        : rec.actionType === 'advertencia_verbal'
+                        ? 'Advertência Verbal'
+                        : rec.actionType === 'advertencia_escrita'
+                        ? 'Advertência Escrita'
+                        : rec.actionType === 'suspensao'
+                        ? 'Suspensão'
+                        : 'Acompanhamento'}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-700 dark:text-slate-300">{rec.supervisorNotes}</p>
+
+                  {rec.feedbackSummary && (
+                    <p className="text-xs text-[#005059] dark:text-teal-200 bg-white dark:bg-slate-900 p-2 rounded-lg border border-teal-200/70 dark:border-teal-800/60">
+                      <strong>Feedback / Medida:</strong> {rec.feedbackSummary}
+                    </p>
+                  )}
+
+                  {rec.attachments && rec.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {rec.attachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px]"
+                        >
+                          <Paperclip className="w-3 h-3 text-[#006772] dark:text-[#2dd4bf]" />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewAttachment(att)}
+                            className="font-semibold text-slate-800 dark:text-slate-200 hover:text-[#006772] max-w-[180px] truncate cursor-pointer"
+                          >
+                            {att.name}
+                          </button>
+                          <span className="text-slate-400 font-mono">
+                            ({formatAttachmentSize(att.size)})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewAttachment(att)}
+                            title="Visualizar"
+                            className="text-slate-400 hover:text-[#006772] cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadAttachmentFile(att)}
+                            title="Baixar"
+                            className="text-slate-400 hover:text-[#006772] cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {operatorHistoryEvents
+                .filter((ev) => ev.category === 'pedagogico' && !ev.delayFollowUpId)
+                .map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
+                        {ev.measureType === 'feedback' && <MessageSquare className="w-3.5 h-3.5 text-[#006772]" />}
+                        {ev.measureType === 'advertencia_verbal' && <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />}
+                        {ev.measureType === 'advertencia_escrita' && <FileWarning className="w-3.5 h-3.5 text-orange-600" />}
+                        {ev.measureType === 'suspensao' && <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />}
+                        <span>
+                          {ev.measureType === 'feedback'
+                            ? 'Feedback / Alinhamento'
+                            : ev.measureType === 'advertencia_verbal'
+                            ? 'Advertência Verbal'
+                            : ev.measureType === 'advertencia_escrita'
+                            ? 'Advertência Escrita'
+                            : ev.measureType === 'suspensao'
+                            ? 'Suspensão Disciplinar'
+                            : 'Medida Pedagógica'}
+                        </span>
+                        {ev.reason && <span className="font-normal text-slate-500">· {ev.reason}</span>}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {new Date(ev.dateTime).toLocaleDateString('pt-BR')} · {ev.appliedBy}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700 dark:text-slate-300">{ev.description}</p>
+                    {ev.attachments && ev.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {ev.attachments.map((att) => (
+                          <div
+                            key={att.id}
+                            className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]"
+                          >
+                            <Paperclip className="w-3 h-3 text-[#006772] dark:text-[#2dd4bf]" />
+                            <button
+                              type="button"
+                              onClick={() => setPreviewAttachment(att)}
+                              className="font-semibold text-slate-800 dark:text-slate-200 hover:text-[#006772] max-w-[180px] truncate cursor-pointer"
+                            >
+                              {att.name}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadAttachmentFile(att)}
+                              title="Baixar"
+                              className="text-slate-400 hover:text-[#006772] cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Historical Evolution Chart for the Selected Operator */}
       {operator && monthlyDataByMonth && (
         <AbsTrendChart
           title={`Evolução Histórica do Colaborador · ${operator.nome}`}
           subtitle={`Acompanhamento mês a mês (${operator.supervisor}) para identificar quedas ou reincidências`}
-          points3M={computeMonthlyTrend(selectedMonthKey, 3, [operator], monthlyDataByMonth)}
-          points6M={computeMonthlyTrend(selectedMonthKey, 6, [operator], monthlyDataByMonth)}
+          points3M={computeMonthlyTrend(selectedMonthKey, 3, [operator], monthlyDataByMonth, contabilizarAbsPausa)}
+          points6M={computeMonthlyTrend(selectedMonthKey, 6, [operator], monthlyDataByMonth, contabilizarAbsPausa)}
           metaAbs={0.03}
           selectedMonthKey={selectedMonthKey}
           onSelectMonthKey={onSelectMonthKey}
         />
       )}
+
+      <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
 
     </div>
   );

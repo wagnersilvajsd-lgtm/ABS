@@ -40,7 +40,8 @@ export function computeMonthlyTrend(
   anchorMonthKey: string,
   monthsCount: number,
   targetOperators: Operator[],
-  monthlyDataByMonth: Record<string, Record<string, OperatorMonthlyData>>
+  monthlyDataByMonth: Record<string, Record<string, OperatorMonthlyData>>,
+  contabilizarAbsPausa: boolean = false
 ): MonthlyAbsPoint[] {
   const keys = getTrailingMonthKeys(anchorMonthKey, monthsCount);
 
@@ -60,7 +61,11 @@ export function computeMonthlyTrend(
         const rawOpData = storedMonth[op.id];
         if (!rawOpData) return;
         const normalized = normalizeOperatorMonthlyDays(rawOpData, op.id, year, month, idx);
-        const st = calculateOperatorStats(normalized.dias, op.jornadaMin || 370);
+        const st = calculateOperatorStats(
+          normalized.dias,
+          op.jornadaMin || 370,
+          contabilizarAbsPausa
+        );
         minutosPerdidos += st.minutosPerdidos;
         minutosEscalados += st.minutosEscalados;
         ocorrencias +=

@@ -1,6 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Operation, Operator, OperatorMonthlyData } from '../types/abs';
-import { formatMonthLabel, getDaysInMonth, getWeekdayAbbr, isWeekendDate, parseMonthKey } from '../utils/calendar';
+import { Operation, Operator, OperatorMonthlyData, PeriodFilterSelection } from '../types/abs';
+import {
+  expandPeriodSlots,
+  formatMonthLabel,
+  getDaysInMonth,
+  getSlotKey,
+  isCrossMonthPeriod,
+  parseMonthKey
+} from '../utils/calendar';
 import {
   calculateOperationSummary,
   calculateOperatorStats,
@@ -9,6 +16,7 @@ import {
   getOperationMetaForMonth
 } from '../utils/calculations';
 import { computeMonthlyTrend } from '../utils/history';
+import { getDayBreakExceededMinutes } from '../utils/pausas';
 import {
   ExcelExportStyleConfig,
   exportOperationExcelReport,
@@ -38,7 +46,7 @@ interface WfmDashboardViewProps {
   onSelectMonthKey?: (monthKey: string) => void;
   onSelectOperatorForAudit: (operatorId: string) => void;
   selectedMonthKey: string;
-  selectedPeriodDays?: number[] | null;
+  selectedPeriod?: PeriodFilterSelection | null;
 }
 
 export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
@@ -49,7 +57,7 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
   onSelectMonthKey,
   onSelectOperatorForAudit,
   selectedMonthKey,
-  selectedPeriodDays = null
+  selectedPeriod = null
 }) => {
   const [trendSupervisorFilter, setTrendSupervisorFilter] = useState<string>('todos');
   const [excelStyle, setExcelStyle] = useState<ExcelExportStyleConfig>(() => loadExcelStyleConfig());
@@ -63,12 +71,11 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
     saveExcelStyleConfig(next);
   };
 
-  const displayedDayNumbers = useMemo(() => {
-    if (selectedPeriodDays && selectedPeriodDays.length > 0) {
-      return selectedPeriodDays.filter(d => d >= 1 && d <= totalDays);
-    }
-    return Array.from({ length: totalDays }, (_, i) => i + 1);
-  }, [selectedPeriodDays, totalDays]);
+  const displayedSlots = useMemo(
+    () => expandPeriodSlots(selectedMonthKey, selectedPeriod),
+    [selectedMonthKey, selectedPeriod]
+  );
+  const isCrossMonth = isCrossMonthPeriod(selectedPeriod);
 
   const supervisorsList = useMemo(() => {
     const set = new Set<string>();
@@ -78,16 +85,18 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
     return Array.from(set);
   }, [operators]);
 
+  const countPauseAbs = Boolean(operation?.contabilizarAbsPausa);
+
   // Global calculation summary
   const summary = useMemo(() => {
-    return calculateOperationSummary(operators, monthlyData, supervisorsList);
-  }, [operators, monthlyData, supervisorsList]);
+    return calculateOperationSummary(operators, monthlyData, supervisorsList, countPauseAbs);
+  }, [operators, monthlyData, supervisorsList, countPauseAbs]);
 
   // Operator ranking (Top 5 highest ABS)
   const topAbsOperators = useMemo(() => {
     const list = operators.map(op => {
       const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-      const stats = calculateOperatorStats(data.dias, op.jornadaMin);
+      const stats = calculateOperatorStats(data.dias, op.jornadaMin, countPauseAbs);
       return {
         ...op,
         stats
@@ -97,17 +106,20 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
       .filter(o => o.stats.minutosPerdidos > 0)
       .sort((a, b) => b.stats.absMensal - a.stats.absMensal)
       .slice(0, 5);
-  }, [operators, monthlyData]);
+  }, [operators, monthlyData, countPauseAbs]);
 
-  // Daily loss curve (sum of lost minutes across displayedDayNumbers)
+  // Daily loss curve (sum of lost minutes across displayedSlots)
   const dailyLossCurve = useMemo(() => {
-    const dayIndexMap = new Map<number, number>();
-    const days = displayedDayNumbers.map((diaNum, idx) => {
-      dayIndexMap.set(diaNum, idx);
+    const slotIndexMap = new Map<string, number>();
+    const days = displayedSlots.map((slot, idx) => {
+      slotIndexMap.set(slot.key, idx);
       return {
-        dia: diaNum,
-        weekday: getWeekdayAbbr(year, month, diaNum),
-        isWeekend: isWeekendDate(year, month, diaNum),
+        key: slot.key,
+        dia: slot.dia,
+        shortLabel: slot.shortLabel,
+        fullLabel: slot.fullLabel,
+        weekday: slot.weekday,
+        isWeekend: slot.isWeekend,
         minutosPerdidos: 0,
         ocorrencias: 0
       };
@@ -117,20 +129,35 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
       const opData = monthlyData[op.id];
       if (opData) {
         opData.dias.forEach(d => {
-          const targetIdx = dayIndexMap.get(d.dia);
+          const targetIdx = slotIndexMap.get(getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia));
           if (targetIdx !== undefined) {
+            const extraPausa = countPauseAbs ? getDayBreakExceededMinutes(d) : 0;
             if (d.status === 'falta' || d.status === 'atestado' || d.status === 'suspensão') {
               days[targetIdx].minutosPerdidos += op.jornadaMin;
               days[targetIdx].ocorrencias += 1;
             } else if (d.status === 'dia ok/atraso') {
-              days[targetIdx].minutosPerdidos += Math.max(0, Math.min(op.jornadaMin, d.atraso || 0));
+              const baseDelay = Math.max(0, Math.min(op.jornadaMin, d.atraso || 0));
+              days[targetIdx].minutosPerdidos += Math.min(op.jornadaMin, baseDelay + extraPausa);
               days[targetIdx].ocorrencias += 1;
             } else if (d.status === 'abono') {
               const missingMin = Math.max(0, Math.min(op.jornadaMin, Number(d.abonoMin) || 0));
-              if (missingMin > 0) {
-                days[targetIdx].minutosPerdidos += missingMin;
+              const totalLoss = Math.min(op.jornadaMin, missingMin + extraPausa);
+              if (totalLoss > 0) {
+                days[targetIdx].minutosPerdidos += totalLoss;
                 days[targetIdx].ocorrencias += 1;
               }
+            } else if (d.status === 'abono_legal') {
+              if (extraPausa > 0) {
+                const workedMin = Math.max(0, op.jornadaMin - Math.max(0, Math.min(op.jornadaMin, Number(d.abonoMin) || 0)));
+                const pauseLoss = Math.min(workedMin, extraPausa);
+                if (pauseLoss > 0) {
+                  days[targetIdx].minutosPerdidos += pauseLoss;
+                  days[targetIdx].ocorrencias += 1;
+                }
+              }
+            } else if (d.status === 'dia ok' && extraPausa > 0) {
+              days[targetIdx].minutosPerdidos += Math.min(op.jornadaMin, extraPausa);
+              days[targetIdx].ocorrencias += 1;
             }
           }
         });
@@ -139,7 +166,7 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
 
     const maxLoss = Math.max(...days.map(d => d.minutosPerdidos), 1);
     return { days, maxLoss };
-  }, [operators, monthlyData, displayedDayNumbers, year, month]);
+  }, [operators, monthlyData, displayedSlots, selectedMonthKey, countPauseAbs]);
 
   // Supervisor sorted ranking
   const sortedSupervisors = useMemo(() => {
@@ -169,18 +196,18 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
 
   const trendPoints3M = useMemo(() => {
     if (!monthlyDataByMonth) return [];
-    return computeMonthlyTrend(selectedMonthKey, 3, trendTargetOperators, monthlyDataByMonth);
-  }, [selectedMonthKey, trendTargetOperators, monthlyDataByMonth]);
+    return computeMonthlyTrend(selectedMonthKey, 3, trendTargetOperators, monthlyDataByMonth, countPauseAbs);
+  }, [selectedMonthKey, trendTargetOperators, monthlyDataByMonth, countPauseAbs]);
 
   const trendPoints6M = useMemo(() => {
     if (!monthlyDataByMonth) return [];
-    return computeMonthlyTrend(selectedMonthKey, 6, trendTargetOperators, monthlyDataByMonth);
-  }, [selectedMonthKey, trendTargetOperators, monthlyDataByMonth]);
+    return computeMonthlyTrend(selectedMonthKey, 6, trendTargetOperators, monthlyDataByMonth, countPauseAbs);
+  }, [selectedMonthKey, trendTargetOperators, monthlyDataByMonth, countPauseAbs]);
 
-  const periodSummaryLabel =
-    selectedPeriodDays && selectedPeriodDays.length > 0
-      ? formatPeriodSummary(selectedPeriodDays, selectedMonthKey)
-      : undefined;
+  const periodSummaryLabel = useMemo(
+    () => (selectedPeriod ? formatPeriodSummary(selectedPeriod, selectedMonthKey) : undefined),
+    [selectedPeriod, selectedMonthKey]
+  );
 
   const targetWfmAbs = getOperationMetaForMonth(resolvedOperation, selectedMonthKey);
   const hasCustomMonthMeta =
@@ -210,7 +237,8 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
               Painel Executivo WFM · {resolvedOperation.nome}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Consolidado ponderado em minutos ({monthLabel}) · Capacidade operacional, lideranças e desvios críticos
+              Consolidado ponderado em minutos ({periodSummaryLabel || monthLabel}) · Capacidade operacional, lideranças e desvios críticos
+              {countPauseAbs ? ' · ABS na pausa ativo' : ''}
             </p>
           </div>
 
@@ -260,6 +288,7 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
                   monthlyData,
                   selectedMonthKey,
                   periodSummaryLabel,
+                  periodSlots: selectedPeriod ? displayedSlots : undefined,
                   styleConfig: excelStyle
                 });
               }}
@@ -413,8 +442,13 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
                 ≈ {formatMinutesToHours(summary.totalMinutosPerdidos)} de ausência
               </p>
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-700/80 pt-3 flex items-center justify-between font-mono tabular-nums">
+            <div className="text-xs text-slate-500 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-700/80 pt-3 flex items-center justify-between gap-2 font-mono tabular-nums">
               <span>Atrasos: {summary.totalMinutosAtraso}m</span>
+              {countPauseAbs && summary.totalMinutosPausaExcedida > 0 && (
+                <span className="text-amber-700 dark:text-amber-400">
+                  Pausa: {summary.totalMinutosPausaExcedida}m
+                </span>
+              )}
               <span>Faltas: {summary.totalFaltas}</span>
             </div>
           </div>
@@ -613,7 +647,10 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
                 Curva Diária de Minutos Perdidos
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {monthLabel} · {displayedDayNumbers.length < totalDays ? `${displayedDayNumbers.length} dias selecionados` : `Dias 1 a ${totalDays}`} · Passe o cursor para detalhes
+                {periodSummaryLabel
+                  ? `${periodSummaryLabel} · ${displayedSlots.length} dias no recorte`
+                  : `${monthLabel} · Dias 1 a ${totalDays}`}{' '}
+                · Passe o cursor para detalhes
               </p>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
@@ -623,22 +660,27 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="mt-6 flex items-end justify-between gap-1 h-48 pt-6 px-1">
-            {dailyLossCurve.days.map((item) => {
+          <div className="mt-6 flex items-end justify-between gap-0.5 sm:gap-1 h-48 pt-6 px-1">
+            {dailyLossCurve.days.map((item, idx) => {
               const baseJornada = resolvedOperation.jornadaPadraoMin || 370;
               const heightPercent = Math.max(
                 4,
                 Math.round((item.minutosPerdidos / dailyLossCurve.maxLoss) * 100)
               );
               const hasLoss = item.minutosPerdidos > 0;
+              const showLabel =
+                dailyLossCurve.days.length <= 32 ||
+                idx === 0 ||
+                idx === dailyLossCurve.days.length - 1 ||
+                idx % Math.ceil(dailyLossCurve.days.length / 22) === 0;
 
               return (
                 <div
-                  key={item.dia}
-                  className="flex-1 flex flex-col items-center gap-1.5 group relative h-full justify-end"
+                  key={item.key}
+                  className="flex-1 flex flex-col items-center gap-1.5 group relative h-full justify-end min-w-0"
                 >
                   <div className="opacity-0 group-hover:opacity-100 pointer-events-none absolute bottom-full mb-2 bg-slate-900 text-white text-[10px] font-mono py-1 px-2 rounded whitespace-nowrap z-30 shadow-md transition-opacity">
-                    Dia {item.dia} ({item.weekday}): {item.minutosPerdidos} min ({item.ocorrencias} ocorr.)
+                    {item.fullLabel} ({item.weekday}): {item.minutosPerdidos} min ({item.ocorrencias} ocorr.)
                   </div>
 
                   <div
@@ -652,10 +694,16 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
                     }`}
                   />
 
-                  <span className={`text-[9px] font-mono tabular-nums ${
-                    item.isWeekend ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-slate-400 dark:text-slate-500'
-                  }`}>
-                    {item.dia}
+                  <span
+                    className={`text-[8px] sm:text-[9px] font-mono tabular-nums whitespace-nowrap ${
+                      !showLabel
+                        ? 'opacity-0 select-none'
+                        : item.isWeekend
+                        ? 'text-amber-600 dark:text-amber-400 font-bold'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {isCrossMonth ? item.shortLabel : item.dia}
                   </span>
                 </div>
               );
@@ -784,6 +832,7 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
             monthlyData,
             selectedMonthKey,
             periodSummaryLabel,
+            periodSlots: selectedPeriod ? displayedSlots : undefined,
             styleConfig: excelStyle
           });
         }}

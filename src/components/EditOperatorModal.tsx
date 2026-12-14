@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Operator } from '../types/abs';
-import { X, Edit2, Clock, CheckCircle2, User } from 'lucide-react';
+import { Operator, OperatorPausasSchedule } from '../types/abs';
+import {
+  BREAK_DEFINITIONS,
+  BreakKey,
+  addMinutesToHHMM,
+  suggestOperatorPausas
+} from '../utils/pausas';
+import { X, Edit2, Clock, CheckCircle2, User, Coffee, Sparkles } from 'lucide-react';
 
 interface EditOperatorModalProps {
   isOpen: boolean;
@@ -12,6 +18,7 @@ interface EditOperatorModalProps {
     entrada: string;
     saida: string;
     jornadaMin: number;
+    pausas?: OperatorPausasSchedule;
   }) => void;
 }
 
@@ -25,6 +32,7 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
   const [entrada, setEntrada] = useState('08:00:00');
   const [saida, setSaida] = useState('14:20:00');
   const [jornadaMin, setJornadaMin] = useState(370);
+  const [pausas, setPausas] = useState<OperatorPausasSchedule>({});
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -33,6 +41,7 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
       setEntrada(operator.entrada);
       setSaida(operator.saida);
       setJornadaMin(operator.jornadaMin || 370);
+      setPausas(operator.pausas || {});
       setError(null);
     }
   }, [operator, isOpen]);
@@ -58,6 +67,17 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
     }
   };
 
+  const handlePausaChange = (key: BreakKey, field: 'inicio' | 'fim', value: string, durationMin: number) => {
+    setPausas(prev => {
+      const current = prev[key] || { inicio: '', fim: '' };
+      const nextWin = { ...current, [field]: value };
+      if (field === 'inicio' && value) {
+        nextWin.fim = addMinutesToHHMM(value, durationMin);
+      }
+      return { ...prev, [key]: nextWin };
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -73,17 +93,18 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
       nome: trimmedNome,
       entrada: entrada.trim() || operator.entrada,
       saida: saida.trim() || operator.saida,
-      jornadaMin: Number(jornadaMin) || operator.jornadaMin || 370
+      jornadaMin: Number(jornadaMin) || operator.jornadaMin || 370,
+      pausas
     });
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4 animate-backdrop-in">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md shadow-2xl overflow-hidden animate-scale-in">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-scale-in">
         
         {/* Header */}
-        <div className="px-6 py-4 bg-gradient-to-r from-[#006772] to-[#005059] text-white flex items-center justify-between">
+        <div className="px-6 py-4 bg-gradient-to-r from-[#006772] to-[#005059] text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <Edit2 className="w-5 h-5 text-[#f0ad35]" />
             <div>
@@ -91,7 +112,7 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
                 Editar Dados do Operador
               </h3>
               <p className="text-xs text-teal-100">
-                Atualize o nome completo ou o horário contratual
+                Atualize o nome, horário contratual e escala de pausas NR-17
               </p>
             </div>
           </div>
@@ -104,7 +125,7 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
             <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
               {error}
@@ -182,6 +203,58 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
             </div>
           </div>
 
+          {/* Escala de Pausas NR-17 */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wide flex items-center gap-1.5">
+                <Coffee className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf]" />
+                Pausas Programadas (NR-17)
+              </span>
+              <button
+                type="button"
+                onClick={() => setPausas(suggestOperatorPausas(entrada, saida))}
+                className="h-6 px-2 inline-flex items-center gap-1 text-[10px] font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 rounded cursor-pointer hover:bg-teal-100"
+              >
+                <Sparkles className="w-3 h-3 text-[#d89627]" />
+                <span>Sugerir</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {BREAK_DEFINITIONS.map((def) => {
+                const win = pausas[def.key] || { inicio: '', fim: '' };
+                return (
+                  <div key={def.key} className="grid grid-cols-12 items-center gap-2 text-xs">
+                    <div className="col-span-5">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 block text-[11px]">
+                        {def.label}
+                      </span>
+                      <span className="text-[10px] font-mono text-[#006772] dark:text-[#2dd4bf]">
+                        {def.durationMin} min
+                      </span>
+                    </div>
+                    <div className="col-span-7 grid grid-cols-2 gap-1.5">
+                      <input
+                        type="time"
+                        value={win.inicio}
+                        onChange={(e) => handlePausaChange(def.key, 'inicio', e.target.value, def.durationMin)}
+                        aria-label={`Início ${def.label}`}
+                        className="h-8 px-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="time"
+                        value={win.fim}
+                        onChange={(e) => handlePausaChange(def.key, 'fim', e.target.value, def.durationMin)}
+                        aria-label={`Fim ${def.label}`}
+                        className="h-8 px-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
@@ -204,3 +277,4 @@ export const EditOperatorModal: React.FC<EditOperatorModalProps> = ({
     </div>
   );
 };
+

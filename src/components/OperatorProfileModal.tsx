@@ -1,9 +1,17 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Operator,
+  OperatorAttachment,
   OperatorHistoryEvent,
   PedagogicalMeasureType
 } from '../types/abs';
+import {
+  downloadAttachmentFile,
+  formatAttachmentSize,
+  isImageAttachment,
+  processAttachmentFiles
+} from '../utils/attachments';
+import { AttachmentPreviewModal } from './AttachmentPreviewModal';
 import {
   X,
   UserCheck,
@@ -18,8 +26,15 @@ import {
   History,
   CheckCircle2,
   Calendar,
-  Edit2
+  Edit2,
+  Coffee,
+  Paperclip,
+  Upload,
+  FileText,
+  Eye,
+  Download
 } from 'lucide-react';
+import { formatSchedulePausasCompact } from '../utils/pausas';
 
 interface OperatorProfileModalProps {
   isOpen: boolean;
@@ -108,6 +123,10 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
   });
   const [suspensionDays, setSuspensionDays] = useState(1);
+  const [attachments, setAttachments] = useState<OperatorAttachment[]>([]);
+  const [uploadErrors, setUploadErrors] = useState<string[]>([]);
+  const [previewAttachment, setPreviewAttachment] = useState<OperatorAttachment | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const sortedEvents = useMemo(() => {
     return [...historyEvents].sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime());
@@ -156,6 +175,16 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
     .map(w => w[0])
     .join('');
 
+  const handleAttachFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setUploadErrors([]);
+    const res = await processAttachmentFiles(fileList);
+    if (res.errors.length > 0) setUploadErrors(res.errors);
+    if (res.attachments.length > 0) {
+      setAttachments(prev => [...prev, ...res.attachments]);
+    }
+  };
+
   const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
     const finalReason = reason === 'Outro Motivo' ? customReason.trim() || 'Outro' : reason;
@@ -169,11 +198,14 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
       description: description.trim() || `Aplicação de ${PEDAGOGICAL_OPTIONS.find(p => p.value === measureType)?.shortLabel}`,
       appliedBy: finalAppliedBy,
       dateTime: dateTime ? new Date(dateTime).toISOString() : new Date().toISOString(),
-      suspensionDays: measureType === 'suspensao' ? Math.max(1, suspensionDays) : undefined
+      suspensionDays: measureType === 'suspensao' ? Math.max(1, suspensionDays) : undefined,
+      attachments: attachments.length > 0 ? attachments : undefined
     });
 
     setDescription('');
     setCustomReason('');
+    setAttachments([]);
+    setUploadErrors([]);
     setShowAddForm(false);
   };
 
@@ -280,6 +312,14 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
                   <Clock className="w-3.5 h-3.5 text-teal-200" />
                   <span>{operator.entrada} às {operator.saida} ({operator.jornadaMin} min)</span>
                 </span>
+                {(operator.pausas?.descanso1?.inicio ||
+                  operator.pausas?.lanche?.inicio ||
+                  operator.pausas?.descanso2?.inicio) && (
+                  <span className="flex items-center gap-1 font-mono text-teal-200">
+                    <Coffee className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Pausas: {formatSchedulePausasCompact(operator.pausas)}</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -522,6 +562,69 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
                 />
               </div>
 
+              {/* Document attachment picker */}
+              <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf]" />
+                    <span>Anexar Documentos (Feedbacks ou Advertências)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 rounded-md cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Selecionar</span>
+                  </button>
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf,.doc,.docx"
+                  onChange={(e) => {
+                    void handleAttachFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+                {uploadErrors.length > 0 && (
+                  <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {uploadErrors.join(' ')}
+                  </div>
+                )}
+                {attachments.length > 0 && (
+                  <div className="space-y-1.5">
+                    {attachments.map(att => (
+                      <div
+                        key={att.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isImageAttachment(att) ? (
+                            <img src={att.dataUrl} alt={att.name} className="w-6 h-6 object-cover rounded shrink-0" />
+                          ) : (
+                            <FileText className="w-4 h-4 text-[#006772] shrink-0" />
+                          )}
+                          <span className="truncate font-medium text-slate-800 dark:text-slate-200">{att.name}</span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            ({formatAttachmentSize(att.size)})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAttachments(prev => prev.filter(x => x.id !== att.id))}
+                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -651,6 +754,42 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
                         </div>
                       )}
 
+                      {ev.attachments && ev.attachments.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {ev.attachments.map((att) => (
+                            <div
+                              key={att.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]"
+                            >
+                              <Paperclip className="w-3 h-3 text-[#006772] dark:text-[#2dd4bf] shrink-0" />
+                              <button
+                                type="button"
+                                onClick={() => setPreviewAttachment(att)}
+                                className="font-semibold text-slate-800 dark:text-slate-200 hover:text-[#006772] dark:hover:text-[#2dd4bf] max-w-[160px] truncate cursor-pointer"
+                              >
+                                {att.name}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewAttachment(att)}
+                                title="Visualizar anexo"
+                                className="text-slate-400 hover:text-[#006772] cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => downloadAttachmentFile(att)}
+                                title={`Baixar ${att.name}`}
+                                className="text-slate-400 hover:text-[#006772] cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       <div className="mt-2 text-[10px] text-slate-400 font-medium">
                         Registrado / Aplicado por: <strong className="text-slate-600 dark:text-slate-300">{ev.appliedBy}</strong>
                       </div>
@@ -663,6 +802,11 @@ export const OperatorProfileModal: React.FC<OperatorProfileModalProps> = ({
 
         </div>
       </div>
+
+      <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
     </div>
   );
 };

@@ -6,7 +6,14 @@ import {
   formatMinutesToHours,
   getOperationMetaForMonth
 } from './calculations';
-import { formatMonthLabel, getDaysInMonth, parseMonthKey } from './calendar';
+import {
+  PeriodDaySlot,
+  formatMonthLabel,
+  getDaysInMonth,
+  getSlotKey,
+  parseMonthKey
+} from './calendar';
+import { computeOperatorBreakSummary } from './pausas';
 
 export interface ExcelExportStyleConfig {
   presetId: string;
@@ -401,15 +408,45 @@ export async function exportOperationExcelReport(params: {
   monthlyData: Record<string, OperatorMonthlyData>;
   selectedMonthKey: string;
   periodSummaryLabel?: string;
+  periodSlots?: PeriodDaySlot[];
   styleConfig?: ExcelExportStyleConfig;
 }): Promise<void> {
-  const { operation, operators, monthlyData, selectedMonthKey, periodSummaryLabel, styleConfig } = params;
+  const {
+    operation,
+    operators,
+    monthlyData,
+    selectedMonthKey,
+    periodSummaryLabel,
+    periodSlots,
+    styleConfig
+  } = params;
   const theme = resolveExcelTheme(styleConfig);
   const monthLabel = formatMonthLabel(selectedMonthKey);
   const { year, month } = parseMonthKey(selectedMonthKey);
   const totalDays = getDaysInMonth(year, month);
+  const activeSlots: PeriodDaySlot[] =
+    periodSlots && periodSlots.length > 0
+      ? periodSlots
+      : Array.from({ length: totalDays }, (_, i) => {
+          const dia = i + 1;
+          const dd = String(dia).padStart(2, '0');
+          const mm = String(month).padStart(2, '0');
+          return {
+            key: `${selectedMonthKey}-${dd}`,
+            monthKey: selectedMonthKey,
+            year,
+            month,
+            dia,
+            weekday: '',
+            isWeekend: false,
+            shortLabel: `${dd}/${mm}`,
+            fullLabel: `${dd}/${mm}/${year}`
+          };
+        });
+  const isCrossMonthSlots = new Set(activeSlots.map((s) => s.monthKey)).size > 1;
+  const countPauseAbs = Boolean(operation.contabilizarAbsPausa);
   const supervisors = getOperationSupervisors(operation, operators);
-  const summary = calculateOperationSummary(operators, monthlyData, supervisors);
+  const summary = calculateOperationSummary(operators, monthlyData, supervisors, countPauseAbs);
   const metaLimit = getOperationMetaForMonth(operation, selectedMonthKey);
   const generatedStr = new Date().toLocaleString('pt-BR');
 
@@ -427,7 +464,7 @@ export async function exportOperationExcelReport(params: {
     wsResumo,
     6,
     `JSD TELECOM · RELATÓRIO GERENCIAL WFM — ${operation.nome.toUpperCase()}`,
-    `Cliente: ${operation.cliente}   |   Competência: ${monthLabel} (${periodSummaryLabel || 'Mês Integral'})   |   Meta ABS ≤ ${(metaLimit * 100).toFixed(1)}%   |   Gerado em: ${generatedStr}`,
+    `Cliente: ${operation.cliente}   |   Competência: ${monthLabel} (${periodSummaryLabel || 'Mês Integral'})   |   Meta ABS ≤ ${(metaLimit * 100).toFixed(1)}%   |   ABS na pausa: ${countPauseAbs ? 'Sim' : 'Não'}   |   Gerado em: ${generatedStr}`,
     theme
   );
 
@@ -641,8 +678,8 @@ export async function exportOperationExcelReport(params: {
   styleTableHeaderRow(opsHeaderRow, opHeaders.length, theme);
 
   const sortedOperators = [...operators].sort((a, b) => {
-    const stA = calculateOperatorStats((monthlyData[a.id] || { dias: [] }).dias, a.jornadaMin);
-    const stB = calculateOperatorStats((monthlyData[b.id] || { dias: [] }).dias, b.jornadaMin);
+    const stA = calculateOperatorStats((monthlyData[a.id] || { dias: [] }).dias, a.jornadaMin, countPauseAbs);
+    const stB = calculateOperatorStats((monthlyData[b.id] || { dias: [] }).dias, b.jornadaMin, countPauseAbs);
     return stB.absMensal - stA.absMensal;
   });
 
@@ -650,7 +687,7 @@ export async function exportOperationExcelReport(params: {
   sortedOperators.forEach((op, idx) => {
     opsCursor++;
     const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-    const st = calculateOperatorStats(data.dias, op.jornadaMin);
+    const st = calculateOperatorStats(data.dias, op.jornadaMin, countPauseAbs);
     let delayMins = 0;
     data.dias.forEach((d) => {
       if (d.status === 'dia ok/atraso') {
@@ -717,14 +754,14 @@ export async function exportOperationExcelReport(params: {
     properties: { tabColor: { argb: 'FFD89627' } }
   });
   const matrixHeaders: string[] = ['OPERADOR', 'SUPERVISOR', 'ABS (%)'];
-  for (let d = 1; d <= totalDays; d++) {
-    matrixHeaders.push(`D${String(d).padStart(2, '0')}`);
-  }
+  activeSlots.forEach((slot) => {
+    matrixHeaders.push(isCrossMonthSlots ? slot.shortLabel : `D${String(slot.dia).padStart(2, '0')}`);
+  });
 
   applyBanner(
     wsMatrix,
     matrixHeaders.length,
-    `BASE MATRIZ DIÁRIA · ${operation.nome.toUpperCase()} (${monthLabel})`,
+    `BASE MATRIZ DIÁRIA · ${operation.nome.toUpperCase()} (${periodSummaryLabel || monthLabel})`,
     'Legenda de cores: Verde = OK  |  Vermelho = Falta / Suspensão  |  Azul = Atestado  |  Âmbar = Atraso / Declaração ABS  |  Ciano = BH / Abono Legal / Aniv. / Afast.  |  Cinza = DSR',
     theme
   );
@@ -738,13 +775,16 @@ export async function exportOperationExcelReport(params: {
   sortedOperators.forEach((op, idx) => {
     matrixCursor++;
     const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-    const st = calculateOperatorStats(data.dias, op.jornadaMin);
+    const st = calculateOperatorStats(data.dias, op.jornadaMin, countPauseAbs);
+    const recordMap = new Map(
+      data.dias.map((item) => [getSlotKey(item.sourceMonthKey || selectedMonthKey, item.dia), item])
+    );
     const rowVals: Array<string | number> = [op.nome, op.supervisor, st.absMensal];
 
     const dayColors: Array<{ bg: string; fg: string; bold?: boolean }> = [];
 
-    for (let d = 1; d <= totalDays; d++) {
-      const rec = data.dias.find((item) => item.dia === d);
+    activeSlots.forEach((slot) => {
+      const rec = recordMap.get(slot.key);
       if (!rec) {
         rowVals.push('—');
         dayColors.push({ bg: COLORS.WHITE, fg: COLORS.SLATE_MUTED_TEXT });
@@ -782,7 +822,7 @@ export async function exportOperationExcelReport(params: {
         rowVals.push('DSR');
         dayColors.push({ bg: COLORS.SLATE_MUTED_BG, fg: COLORS.SLATE_MUTED_TEXT });
       }
-    }
+    });
 
     const r = wsMatrix.getRow(matrixCursor);
     r.height = 19;
@@ -819,9 +859,100 @@ export async function exportOperationExcelReport(params: {
   wsMatrix.getColumn(1).width = 30;
   wsMatrix.getColumn(2).width = 24;
   wsMatrix.getColumn(3).width = 11;
-  for (let d = 1; d <= totalDays; d++) {
-    wsMatrix.getColumn(3 + d).width = 9;
+  activeSlots.forEach((_, idx) => {
+    wsMatrix.getColumn(4 + idx).width = isCrossMonthSlots ? 10 : 9;
+  });
+
+  // =========================================================================
+  // ABA 5: PAUSAS NR-17 (Descanso 1 10m · Lanche 20m · Descanso 2 10m)
+  // =========================================================================
+  const wsPausas = wb.addWorksheet('Pausas NR-17', {
+    properties: { tabColor: { argb: COLORS.TEAL_PRIMARY } }
+  });
+  const pausasHeaders = [
+    'COLABORADOR',
+    'SUPERVISOR',
+    'TURNO',
+    'DESCANSO 1 (10m)',
+    'LANCHE (20m)',
+    'DESCANSO 2 (10m)',
+    'DIAS ATIVOS',
+    'D1 REG.',
+    'LANCHE REG.',
+    'D2 REG.',
+    'DIAS 3/3 OK',
+    'ESTOUROS',
+    'MIN. EXCEDIDOS'
+  ];
+
+  applyBanner(
+    wsPausas,
+    pausasHeaders.length,
+    `CONTROLE DE PAUSAS NR-17 · ${operation.nome.toUpperCase()} (${periodSummaryLabel || monthLabel})`,
+    'Padrão: Pausa Descanso 1 (10 min)  |  Pausa Lanche (20 min)  |  Pausa Descanso 2 (10 min)  |  Total: 40 min/dia',
+    theme
+  );
+
+  const pausasHeaderRowNum = 4;
+  const pausasHeaderRow = wsPausas.getRow(pausasHeaderRowNum);
+  pausasHeaderRow.values = pausasHeaders;
+  styleTableHeaderRow(pausasHeaderRow, pausasHeaders.length, theme);
+
+  const formatWin = (w?: { inicio: string; fim: string }) =>
+    w?.inicio ? `${w.inicio} - ${w.fim || '—'}` : '—';
+
+  let pausasCursor = pausasHeaderRowNum;
+  sortedOperators.forEach((op, idx) => {
+    pausasCursor++;
+    const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
+    const bSum = computeOperatorBreakSummary(data.dias);
+    const zebraBg = getRowBg(idx, false, theme);
+
+    const r = wsPausas.getRow(pausasCursor);
+    r.height = 19;
+    r.values = [
+      op.nome,
+      op.supervisor,
+      `${op.entrada} - ${op.saida}`,
+      formatWin(op.pausas?.descanso1),
+      formatWin(op.pausas?.lanche),
+      formatWin(op.pausas?.descanso2),
+      bSum.workingDays,
+      bSum.descanso1Done,
+      bSum.lancheDone,
+      bSum.descanso2Done,
+      bSum.fullyRegisteredDays,
+      bSum.exceededCount,
+      bSum.exceededExtraMin
+    ];
+
+    for (let c = 1; c <= pausasHeaders.length; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: c === 1 || (c >= 12 && bSum.exceededCount > 0),
+        color: { argb: c >= 12 && bSum.exceededCount > 0 ? COLORS.GOLD_TEXT : COLORS.TEXT_DARK }
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c <= 2 ? 'left' : c <= 6 ? 'center' : 'right'
+      };
+    }
+  });
+
+  if (sortedOperators.length > 0) {
+    wsPausas.autoFilter = {
+      from: { row: pausasHeaderRowNum, column: 1 },
+      to: { row: pausasCursor, column: pausasHeaders.length }
+    };
   }
+  wsPausas.views = [{ state: 'frozen', ySplit: pausasHeaderRowNum, showGridLines: true }];
+  [30, 24, 18, 16, 16, 16, 12, 11, 13, 11, 13, 11, 15].forEach((w, idx) => {
+    wsPausas.getColumn(idx + 1).width = w;
+  });
 
   const filename = `RELATORIO_WFM_${sanitizeFilePart(operation.nome)}_${selectedMonthKey}.xlsx`;
   await downloadWorkbook(wb, filename);
@@ -835,11 +966,20 @@ export async function exportMultiOperationExcelReport(params: {
   operators: Operator[];
   monthlyData: Record<string, OperatorMonthlyData>;
   selectedMonthKey: string;
+  periodSummaryLabel?: string;
   styleConfig?: ExcelExportStyleConfig;
 }): Promise<void> {
-  const { operations, operators, monthlyData, selectedMonthKey, styleConfig } = params;
+  const {
+    operations,
+    operators,
+    monthlyData,
+    selectedMonthKey,
+    periodSummaryLabel,
+    styleConfig
+  } = params;
   const theme = resolveExcelTheme(styleConfig);
   const monthLabel = formatMonthLabel(selectedMonthKey);
+  const periodCaption = periodSummaryLabel ? `${monthLabel} (${periodSummaryLabel})` : monthLabel;
   const generatedStr = new Date().toLocaleString('pt-BR');
 
   const wb = new ExcelJS.Workbook();
@@ -850,7 +990,7 @@ export async function exportMultiOperationExcelReport(params: {
     .map((op) => {
       const opOps = operators.filter((o) => (o.operacaoId || 'caern') === op.id);
       const sups = getOperationSupervisors(op, opOps);
-      const summary = calculateOperationSummary(opOps, monthlyData, sups);
+      const summary = calculateOperationSummary(opOps, monthlyData, sups, Boolean(op.contabilizarAbsPausa));
       return { op, opOps, sups, summary };
     })
     .sort((a, b) => {
@@ -888,7 +1028,7 @@ export async function exportMultiOperationExcelReport(params: {
     wsRanking,
     rankHeaders.length,
     'JSD TELECOM · CONSOLIDADO EXECUTIVO MULTI-OPERAÇÕES',
-    `Competência: ${monthLabel}   |   ABS Consolidado: ${(globalAbs * 100).toFixed(2)}%   |   Gerado em: ${generatedStr}   |   Filtros ativos na linha de cabeçalho`,
+    `Competência: ${periodCaption}   |   ABS Consolidado: ${(globalAbs * 100).toFixed(2)}%   |   Gerado em: ${generatedStr}   |   Filtros ativos na linha de cabeçalho`,
     theme
   );
 
@@ -1012,7 +1152,7 @@ export async function exportMultiOperationExcelReport(params: {
     wsSup,
     supHeaders.length,
     'DESEMPENHO POR SUPERVISÃO — TODAS AS OPERAÇÕES',
-    `Competência: ${monthLabel}   |   Filtre por Operação, Supervisor ou Status Meta diretamente no cabeçalho`,
+    `Competência: ${periodCaption}   |   Filtre por Operação, Supervisor ou Status Meta diretamente no cabeçalho`,
     theme
   );
   const supHeaderRowNum = 4;
@@ -1090,7 +1230,7 @@ export async function exportMultiOperationExcelReport(params: {
     wsOps,
     opHeaders.length,
     'BASE GERAL DE COLABORADORES · JSD TELECOM',
-    `Competência: ${monthLabel}   |   ${operators.length} colaborador(es) distribuído(s) entre as operações`,
+    `Competência: ${periodCaption}   |   ${operators.length} colaborador(es) distribuído(s) entre as operações`,
     theme
   );
 
@@ -1105,7 +1245,7 @@ export async function exportMultiOperationExcelReport(params: {
     opOps.forEach((o) => {
       opCursor++;
       const d = monthlyData[o.id] || { operatorId: o.id, dias: [] };
-      const st = calculateOperatorStats(d.dias, o.jornadaMin);
+      const st = calculateOperatorStats(d.dias, o.jornadaMin, Boolean(op.contabilizarAbsPausa));
       const status = st.absMensal <= metaLimit ? 'Dentro da Meta' : 'Acima da Meta';
       const r = wsOps.getRow(opCursor);
       r.height = 19;

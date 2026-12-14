@@ -1,18 +1,20 @@
 import { DayRecord, Operation, Operator, OperatorMonthlyData, OperatorStats, OperationSummary, StatusType, SupervisorStats } from '../types/abs';
+import { getDayBreakExceededMinutes } from './pausas';
 
 /**
- * Calculates daily ABS matching Google Sheets Formula in Col D:
- * =IF(OR(B7="folga", ISBLANK(B7), B7=""), "",
- *    IF(B7="dia ok", 0,
- *       IF(B7="dia ok/atraso", IFERROR(C7/$D$3, 0),
- *          IF(OR(B7="falta", B7="atestado", B7="suspensão"), 1, ""))))
+ * Calculates daily ABS matching Google Sheets Formula in Col D,
+ * optionally adding exceeded NR-17 break minutes when `contabilizarAbsPausa` is enabled.
  */
 export function calculateDayAbs(
   status: StatusType,
   atraso: number,
   jornadaMin: number = 370,
-  abonoMin: number = 0
+  abonoMin: number = 0,
+  extraPausaMin: number = 0,
+  contabilizarAbsPausa: boolean = false
 ): number | null {
+  const effectivePauseExtra = contabilizarAbsPausa ? Math.max(0, Number(extraPausaMin) || 0) : 0;
+
   if (
     status === 'folga' ||
     status === 'folga_aniversario' ||
@@ -22,21 +24,34 @@ export function calculateDayAbs(
     return null; // Não pontua e não gera ABS
   }
   if (status === 'dia ok') {
+    if (effectivePauseExtra > 0 && jornadaMin > 0) {
+      return Math.min(jornadaMin, effectivePauseExtra) / jornadaMin;
+    }
     return 0;
   }
   if (status === 'abono') {
     // Declaração médica/universidade etc.: horas faltantes justificadas GERAM ABS
-    const validMissing = Math.max(0, Math.min(jornadaMin, Number(abonoMin) || 0));
+    const validMissing = Math.max(
+      0,
+      Math.min(jornadaMin, (Number(abonoMin) || 0) + effectivePauseExtra)
+    );
     return jornadaMin > 0 ? validMissing / jornadaMin : 0;
   }
   if (status === 'abono_legal') {
-    // Saída antecipada programada com Banco de Horas: NÃO gera ABS
+    // Saída antecipada programada com Banco de Horas: NÃO gera ABS (exceto estouro de pausa se habilitado)
     const validBh = Math.max(0, Math.min(jornadaMin, Number(abonoMin) || 0));
     const workedMin = Math.max(0, jornadaMin - validBh);
-    return workedMin > 0 ? 0 : null;
+    if (workedMin <= 0) return null;
+    if (effectivePauseExtra > 0) {
+      return Math.min(workedMin, effectivePauseExtra) / workedMin;
+    }
+    return 0;
   }
   if (status === 'dia ok/atraso') {
-    const validDelay = Math.max(0, Math.min(jornadaMin, Number(atraso) || 0));
+    const validDelay = Math.max(
+      0,
+      Math.min(jornadaMin, (Number(atraso) || 0) + effectivePauseExtra)
+    );
     return jornadaMin > 0 ? validDelay / jornadaMin : 0;
   }
   if (status === 'falta' || status === 'atestado' || status === 'suspensão') {
@@ -50,10 +65,16 @@ export function calculateDayAbs(
  * - 'abono' (Declaração / Horas Faltantes): soma horas faltantes em Minutos Perdidos (GERA ABS) e mantém jornadaMin em Escalados.
  * - 'abono_legal' (Saída Antecipada Programada com BH): NÃO gera ABS (0 min perdidos, apenas horas logadas em Escalados).
  * - 'folga', 'folga_aniversario', 'banco_horas_integral': NÃO geram ABS e NÃO entram em Minutos Escalados.
+ * - Quando `contabilizarAbsPausa` = true, minutos excedidos nas pausas NR-17 somam aos Minutos Perdidos nos dias ativos.
  */
-export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 370): OperatorStats {
+export function calculateOperatorStats(
+  dias: DayRecord[],
+  jornadaMin: number = 370,
+  contabilizarAbsPausa: boolean = false
+): OperatorStats {
   let minutosAtraso = 0;
   let minutosAbonoFaltante = 0;
+  let minutosPausaExcedida = 0;
   let countFalta = 0;
   let countAtestado = 0;
   let countSuspensao = 0;
@@ -93,6 +114,8 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
       continue;
     }
 
+    const extraPausa = contabilizarAbsPausa ? getDayBreakExceededMinutes(d) : 0;
+
     if (status === 'abono_legal') {
       countAbonoLegal++;
       const validBh = Math.max(0, Math.min(jornadaMin, Number(d.abonoMin) || 0));
@@ -101,6 +124,9 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
       minutosEscalados += workedMin;
       if (workedMin > 0) {
         diasTrabalhadosParciais++;
+        if (extraPausa > 0) {
+          minutosPausaExcedida += Math.min(workedMin, extraPausa);
+        }
       }
       continue;
     }
@@ -112,6 +138,9 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
       const workedMin = Math.max(0, jornadaMin - validMissing);
       minutosAbonoFaltante += validMissing;
       minutosEscalados += jornadaMin;
+      if (extraPausa > 0) {
+        minutosPausaExcedida += Math.min(Math.max(0, jornadaMin - validMissing), extraPausa);
+      }
       if (workedMin > 0) {
         diasTrabalhadosParciais++;
       }
@@ -124,11 +153,19 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
     switch (status) {
       case 'dia ok':
         countDiaOk++;
+        if (extraPausa > 0) {
+          minutosPausaExcedida += Math.min(jornadaMin, extraPausa);
+        }
         break;
-      case 'dia ok/atraso':
+      case 'dia ok/atraso': {
         countDiaOkAtraso++;
-        minutosAtraso += Math.max(0, Math.min(jornadaMin, Number(d.atraso) || 0));
+        const baseDelay = Math.max(0, Math.min(jornadaMin, Number(d.atraso) || 0));
+        minutosAtraso += baseDelay;
+        if (extraPausa > 0) {
+          minutosPausaExcedida += Math.min(Math.max(0, jornadaMin - baseDelay), extraPausa);
+        }
         break;
+      }
       case 'falta':
         countFalta++;
         break;
@@ -141,10 +178,11 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
     }
   }
 
-  // Minutos Perdidos (Numerador): atrasos + horas faltantes em 'abono' (declaração) + faltas/atestados/suspensões * jornadaMin
+  // Minutos Perdidos (Numerador): atrasos + horas faltantes em 'abono' (declaração) + pausas excedidas (se habilitado) + faltas/atestados/suspensões * jornadaMin
   const minutosPerdidos =
     minutosAtraso +
     minutosAbonoFaltante +
+    minutosPausaExcedida +
     (countFalta + countAtestado + countSuspensao) * jornadaMin;
 
   // ABS Consolidado
@@ -166,7 +204,8 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
     minutosAbonoLegal,
     diasFolgaAniversario: countFolgaAniversario,
     diasBancoHorasIntegral: countBancoHorasIntegral,
-    diasAfastamento: countAfastamento
+    diasAfastamento: countAfastamento,
+    minutosPausaExcedida
   };
 }
 
@@ -177,7 +216,8 @@ export function calculateOperatorStats(dias: DayRecord[], jornadaMin: number = 3
 export function calculateSupervisorStats(
   supervisorName: string,
   operators: Operator[],
-  monthlyData: Record<string, OperatorMonthlyData>
+  monthlyData: Record<string, OperatorMonthlyData>,
+  contabilizarAbsPausa: boolean = false
 ): SupervisorStats {
   const teamOperators = operators.filter(op => op.supervisor.toLowerCase().trim() === supervisorName.toLowerCase().trim());
 
@@ -187,7 +227,7 @@ export function calculateSupervisorStats(
   teamOperators.forEach(op => {
     const opData = monthlyData[op.id];
     if (opData) {
-      const stats = calculateOperatorStats(opData.dias, op.jornadaMin);
+      const stats = calculateOperatorStats(opData.dias, op.jornadaMin, contabilizarAbsPausa);
       totalPerdido += stats.minutosPerdidos;
       totalEscalado += stats.minutosEscalados;
     }
@@ -211,7 +251,8 @@ export function calculateSupervisorStats(
 export function calculateOperationSummary(
   operators: Operator[],
   monthlyData: Record<string, OperatorMonthlyData>,
-  supervisores: string[]
+  supervisores: string[],
+  contabilizarAbsPausa: boolean = false
 ): OperationSummary {
   let totalMinutosPerdidos = 0;
   let totalMinutosEscalados = 0;
@@ -226,11 +267,12 @@ export function calculateOperationSummary(
   let totalFolgaAniversario = 0;
   let totalBancoHorasIntegral = 0;
   let totalAfastamentos = 0;
+  let totalMinutosPausaExcedida = 0;
 
   operators.forEach(op => {
     const opData = monthlyData[op.id];
     if (opData) {
-      const stats = calculateOperatorStats(opData.dias, op.jornadaMin);
+      const stats = calculateOperatorStats(opData.dias, op.jornadaMin, contabilizarAbsPausa);
       totalMinutosPerdidos += stats.minutosPerdidos;
       totalMinutosEscalados += stats.minutosEscalados;
       totalFaltas += stats.diasFalta;
@@ -243,6 +285,7 @@ export function calculateOperationSummary(
       totalFolgaAniversario += stats.diasFolgaAniversario;
       totalBancoHorasIntegral += stats.diasBancoHorasIntegral;
       totalAfastamentos += stats.diasAfastamento;
+      totalMinutosPausaExcedida += stats.minutosPausaExcedida;
       // Extract delay minutes specifically
       opData.dias.forEach(d => {
         if (d.status === 'dia ok/atraso') {
@@ -255,7 +298,7 @@ export function calculateOperationSummary(
   const absGeral = totalMinutosEscalados > 0 ? totalMinutosPerdidos / totalMinutosEscalados : 0;
 
   const supervisorStatsList = supervisores.map(sup =>
-    calculateSupervisorStats(sup, operators, monthlyData)
+    calculateSupervisorStats(sup, operators, monthlyData, contabilizarAbsPausa)
   );
 
   return {
@@ -274,6 +317,7 @@ export function calculateOperationSummary(
     totalFolgaAniversario,
     totalBancoHorasIntegral,
     totalAfastamentos,
+    totalMinutosPausaExcedida,
     supervisores: supervisorStatsList
   };
 }

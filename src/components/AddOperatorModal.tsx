@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Operator, OperatorMonthlyData } from '../types/abs';
+import { Operator, OperatorMonthlyData, OperatorPausasSchedule } from '../types/abs';
 import { generateMonthDays, getDaysInMonth, getDefaultMonthKey, parseMonthKey, WeekendFolgaMode } from '../utils/calendar';
-import { X, UserPlus, Clock, Check } from 'lucide-react';
+import {
+  BREAK_DEFINITIONS,
+  BreakKey,
+  addMinutesToHHMM,
+  suggestOperatorPausas
+} from '../utils/pausas';
+import { X, UserPlus, Clock, Check, Coffee, Sparkles } from 'lucide-react';
 
 interface AddOperatorModalProps {
   isOpen: boolean;
@@ -34,6 +40,7 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
   const [saida, setSaida] = useState('14:20:00');
   const [jornadaMin, setJornadaMin] = useState(defaultJornadaMin);
   const [folgaFdsType, setFolgaFdsType] = useState<WeekendFolgaMode>('auto');
+  const [pausas, setPausas] = useState<OperatorPausasSchedule>({});
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -72,6 +79,17 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
     }
   };
 
+  const handlePausaChange = (key: BreakKey, field: 'inicio' | 'fim', value: string, durationMin: number) => {
+    setPausas(prev => {
+      const current = prev[key] || { inicio: '', fim: '' };
+      const nextWin = { ...current, [field]: value };
+      if (field === 'inicio' && value) {
+        nextWin.fim = addMinutesToHHMM(value, durationMin);
+      }
+      return { ...prev, [key]: nextWin };
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -90,6 +108,9 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
 
     // Generate unique ID
     const newId = `op-${Date.now()}`;
+    const hasCustomPausas = Boolean(
+      pausas.descanso1?.inicio || pausas.lanche?.inicio || pausas.descanso2?.inicio
+    );
 
     const newOperator: Operator = {
       id: newId,
@@ -99,7 +120,8 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
       saida: saida.trim(),
       jornadaMin: Number(jornadaMin) || defaultJornadaMin || 370,
       offDayOfWeek: folgaFdsType.includes('sab') ? 7 : 1,
-      operacaoId: activeOperationId
+      operacaoId: activeOperationId,
+      ...(hasCustomPausas ? { pausas } : {})
     };
 
     // Initialize exact days of active month using real weekend calendar
@@ -115,13 +137,14 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
     // Reset form and close
     setNome('');
     setCustomSupervisorName('');
+    setPausas({});
     setIsCustomSupervisor(existingSupervisors.length === 0);
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-backdrop-in">
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg shadow-2xl overflow-hidden animate-scale-in">
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-scale-in">
         
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/60 dark:bg-slate-800/40">
@@ -147,7 +170,7 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           
           {error && (
             <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
@@ -287,6 +310,52 @@ export const AddOperatorModal: React.FC<AddOperatorModalProps> = ({
               <span className="text-[10px] text-slate-400 mt-0.5 block">
                 Calendário de {totalDays} dias neste mês
               </span>
+            </div>
+          </div>
+
+          {/* Pausas NR-17 */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wide flex items-center gap-1.5">
+                <Coffee className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf]" />
+                Pausas NR-17 (10m · 20m · 10m)
+              </span>
+              <button
+                type="button"
+                onClick={() => setPausas(suggestOperatorPausas(entrada, saida))}
+                className="h-6 px-2 inline-flex items-center gap-1 text-[10px] font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 rounded cursor-pointer hover:bg-teal-100"
+              >
+                <Sparkles className="w-3 h-3 text-[#d89627]" />
+                <span>Sugerir</span>
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {BREAK_DEFINITIONS.map((def) => {
+                const win = pausas[def.key] || { inicio: '', fim: '' };
+                return (
+                  <div key={def.key} className="grid grid-cols-12 items-center gap-2 text-xs">
+                    <span className="col-span-5 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      {def.label} <span className="text-[10px] font-mono text-[#006772] dark:text-[#2dd4bf]">({def.durationMin}m)</span>
+                    </span>
+                    <div className="col-span-7 grid grid-cols-2 gap-1.5">
+                      <input
+                        type="time"
+                        value={win.inicio}
+                        onChange={(e) => handlePausaChange(def.key, 'inicio', e.target.value, def.durationMin)}
+                        aria-label={`Início ${def.label}`}
+                        className="h-8 px-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="time"
+                        value={win.fim}
+                        onChange={(e) => handlePausaChange(def.key, 'fim', e.target.value, def.durationMin)}
+                        aria-label={`Fim ${def.label}`}
+                        className="h-8 px-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

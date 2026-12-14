@@ -1,15 +1,19 @@
 import React, { useState, useMemo } from 'react';
-import { Operator, OperatorMonthlyData, StatusType, DayRecord } from '../types/abs';
+import { Operator, OperatorMonthlyData, StatusType, DayRecord, PeriodFilterSelection } from '../types/abs';
 import { STATUS_OPTIONS } from '../data/initialData';
 import {
+  expandPeriodSlots,
   formatMonthLabel,
   getDaysInMonth,
   getDefaultMonthKey,
-  getWeekdayAbbr,
-  isWeekendDate,
-  parseMonthKey
+  getSlotKey,
+  isCrossMonthPeriod,
+  parseMonthKey,
+  toIsoDate
 } from '../utils/calendar';
 import { calculateOperatorStats, formatPercent } from '../utils/calculations';
+import { getDayBreakExceededMinutes } from '../utils/pausas';
+import { formatPeriodSummary } from './PeriodCalendarPopover';
 import { Search, Filter, Calendar, Edit3, X, Check, Eraser, Maximize2, Minimize2 } from 'lucide-react';
 
 interface BaseApontamentosViewProps {
@@ -18,10 +22,11 @@ interface BaseApontamentosViewProps {
   onUpdateDays: (operatorId: string, dias: DayRecord[]) => void;
   onSelectOperatorForAudit: (operatorId: string) => void;
   selectedMonthKey: string;
-  selectedPeriodDays?: number[] | null;
+  selectedPeriod?: PeriodFilterSelection | null;
   onClearMonthAbs?: () => void;
   isWide?: boolean;
   onToggleWide?: () => void;
+  contabilizarAbsPausa?: boolean;
 }
 
 export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
@@ -30,22 +35,28 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
   onUpdateDays,
   onSelectOperatorForAudit,
   selectedMonthKey,
-  selectedPeriodDays = null,
+  selectedPeriod = null,
   onClearMonthAbs,
   isWide = false,
-  onToggleWide
+  onToggleWide,
+  contabilizarAbsPausa = false
 }) => {
   const { year, month } = parseMonthKey(selectedMonthKey);
   const totalDays = getDaysInMonth(year, month);
   const monthLabel = formatMonthLabel(selectedMonthKey);
-  const todayDay = selectedMonthKey === getDefaultMonthKey() ? new Date().getDate() : -1;
+  const now = new Date();
+  const todayIso = toIsoDate(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const defaultMonthKey = getDefaultMonthKey();
 
-  const displayedDayNumbers = useMemo(() => {
-    if (selectedPeriodDays && selectedPeriodDays.length > 0) {
-      return selectedPeriodDays.filter(d => d >= 1 && d <= totalDays);
-    }
-    return Array.from({ length: totalDays }, (_, i) => i + 1);
-  }, [selectedPeriodDays, totalDays]);
+  const displayedSlots = useMemo(
+    () => expandPeriodSlots(selectedMonthKey, selectedPeriod),
+    [selectedMonthKey, selectedPeriod]
+  );
+  const isCrossMonth = isCrossMonthPeriod(selectedPeriod);
+  const periodLabel = useMemo(
+    () => (selectedPeriod ? formatPeriodSummary(selectedPeriod, selectedMonthKey) : monthLabel),
+    [selectedPeriod, selectedMonthKey, monthLabel]
+  );
 
   const supervisorsList = useMemo(() => {
     const set = new Set<string>();
@@ -61,7 +72,9 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
     operatorId: string;
     operatorNome: string;
     jornadaMin: number;
+    monthKey: string;
     dia: number;
+    dateLabel: string;
     status: StatusType;
     atraso: number;
     abonoMin: number;
@@ -87,7 +100,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
     if (!opData) return;
 
     const updated = opData.dias.map(d => {
-      if (d.dia === editingCell.dia) {
+      const recMonthKey = d.sourceMonthKey || selectedMonthKey;
+      if (recMonthKey === editingCell.monthKey && d.dia === editingCell.dia) {
         return {
           ...d,
           status: editingCell.status,
@@ -95,7 +109,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
           abonoMin:
             editingCell.status === 'abono' || editingCell.status === 'abono_legal'
               ? editingCell.abonoMin
-              : undefined
+              : undefined,
+          sourceMonthKey: recMonthKey
         };
       }
       return d;
@@ -116,7 +131,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
               Base Matriz de Apontamentos
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              {operators.length} colaboradores × {displayedDayNumbers.length}{displayedDayNumbers.length < totalDays ? ` de ${totalDays}` : ''} dias ({monthLabel}) · Clique em qualquer célula para editar o dia
+              {operators.length} colaboradores × {displayedSlots.length}
+              {!isCrossMonth && displayedSlots.length < totalDays ? ` de ${totalDays}` : ''} dias ({periodLabel}) · Clique em qualquer célula para editar o dia
             </p>
           </div>
 
@@ -242,25 +258,29 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                 </th>
 
                 {/* Days filtered by period */}
-                {displayedDayNumbers.map((dia) => {
-                  const weekdayName = getWeekdayAbbr(year, month, dia);
-                  const isWeekend = isWeekendDate(year, month, dia);
-                  const isToday = dia === todayDay;
+                {displayedSlots.map((slot) => {
+                  const isToday = slot.monthKey === defaultMonthKey && slot.key === todayIso;
                   return (
                     <th
-                      key={dia}
-                      className={`py-2 px-1 text-center min-w-[34px] border-r border-[#003e45]/70 font-mono tabular-nums ${
+                      key={slot.key}
+                      className={`py-2 px-1 text-center ${isCrossMonth ? 'min-w-[40px]' : 'min-w-[34px]'} border-r border-[#003e45]/70 font-mono tabular-nums ${
                         isToday
                           ? 'bg-[#006772] text-white ring-1 ring-inset ring-[#f0ad35]'
-                          : isWeekend
+                          : slot.isWeekend
                           ? 'bg-amber-950/60 text-amber-300 font-bold'
                           : ''
                       }`}
-                      title={isToday ? `Hoje · Dia ${dia} (${weekdayName})` : `Dia ${dia} (${weekdayName})`}
+                      title={
+                        isToday
+                          ? `Hoje · ${slot.fullLabel} (${slot.weekday})`
+                          : `${slot.fullLabel} (${slot.weekday})`
+                      }
                     >
-                      <div>{dia}</div>
+                      <div className={isCrossMonth ? 'text-[10px]' : ''}>
+                        {isCrossMonth ? slot.shortLabel : slot.dia}
+                      </div>
                       <div className="text-[8px] opacity-80 font-sans">
-                        {isToday ? 'HOJE' : weekdayName}
+                        {isToday ? 'HOJE' : slot.weekday}
                       </div>
                     </th>
                   );
@@ -271,7 +291,7 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
               {filteredOperators.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={4 + displayedDayNumbers.length}
+                    colSpan={4 + displayedSlots.length}
                     className="py-12 px-4 text-center font-sans text-xs text-slate-500 dark:text-slate-400"
                   >
                     Nenhum colaborador cadastrado nesta operação. Adicione supervisores e operadores nas abas Operações ou Operadores.
@@ -280,7 +300,10 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
               ) : (
                 filteredOperators.map((op) => {
                 const opData = monthlyData[op.id] || { operatorId: op.id, dias: [] };
-                const stats = calculateOperatorStats(opData.dias, op.jornadaMin);
+                const stats = calculateOperatorStats(opData.dias, op.jornadaMin, contabilizarAbsPausa);
+                const recordBySlot = new Map(
+                  opData.dias.map(item => [getSlotKey(item.sourceMonthKey || selectedMonthKey, item.dia), item])
+                );
 
                 return (
                   <tr
@@ -326,11 +349,12 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                     </td>
 
                     {/* Days filtered by period */}
-                    {displayedDayNumbers.map((diaNum) => {
-                      const d = opData.dias.find(item => item.dia === diaNum) || {
-                        dia: diaNum,
+                    {displayedSlots.map((slot) => {
+                      const d = recordBySlot.get(slot.key) || {
+                        dia: slot.dia,
                         status: 'dia ok' as StatusType,
-                        atraso: 0
+                        atraso: 0,
+                        sourceMonthKey: slot.monthKey
                       };
                       const isOk = d.status === 'dia ok';
                       const isAtraso = d.status === 'dia ok/atraso';
@@ -343,16 +367,20 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                       const isAtestado = d.status === 'atestado';
                       const isSuspensao = d.status === 'suspensão';
                       const validAbono = Math.max(0, Math.min(op.jornadaMin, Number(d.abonoMin) || 0));
+                      const extraPausaMin = contabilizarAbsPausa ? getDayBreakExceededMinutes(d) : 0;
+                      const isTodayCell = slot.monthKey === defaultMonthKey && slot.key === todayIso;
 
                       return (
                         <td
-                          key={d.dia}
+                          key={slot.key}
                           onClick={() =>
                             setEditingCell({
                               operatorId: op.id,
                               operatorNome: op.nome,
                               jornadaMin: op.jornadaMin,
+                              monthKey: slot.monthKey,
                               dia: d.dia,
+                              dateLabel: isCrossMonth ? slot.fullLabel : `Dia ${d.dia}`,
                               status: d.status,
                               atraso: d.atraso,
                               abonoMin:
@@ -362,9 +390,9 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                             })
                           }
                           className={`py-1 px-0.5 text-center border-r border-slate-100 dark:border-slate-800/80 cursor-pointer hover:ring-2 hover:ring-[#006772] hover:z-10 transition-all select-none ${
-                            d.dia === todayDay ? 'bg-teal-50/60 dark:bg-teal-950/25' : ''
+                            isTodayCell ? 'bg-teal-50/60 dark:bg-teal-950/25' : ''
                           }`}
-                          title={`${op.nome} - Dia ${d.dia}: ${d.status} ${
+                          title={`${op.nome} - ${slot.fullLabel}: ${d.status} ${
                             isAtraso
                               ? `(${d.atraso} min)`
                               : isAbono
@@ -378,10 +406,12 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                               : isAfastamento
                               ? '(Afastamento — sem ABS)'
                               : ''
-                          } (Clique para alterar)`}
+                          }${extraPausaMin > 0 ? ` [+${extraPausaMin}m pausa ABS]` : ''} (Clique para alterar)`}
                         >
                           <div
                             className={`w-6 h-6 mx-auto rounded flex items-center justify-center text-[9px] font-bold ${
+                              extraPausaMin > 0 ? 'ring-1 ring-amber-500' : ''
+                            } ${
                               isOk
                                 ? 'bg-teal-100 text-[#006772] dark:bg-teal-950/60 dark:text-teal-300'
                                 : isAtraso
@@ -449,7 +479,7 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                   Editar Apontamento Rápido
                 </h3>
                 <p className="text-xs text-slate-500 truncate max-w-[280px]">
-                  {editingCell.operatorNome} · Dia {editingCell.dia}
+                  {editingCell.operatorNome} · {editingCell.dateLabel}
                 </p>
               </div>
               <button
