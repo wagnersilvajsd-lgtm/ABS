@@ -44,6 +44,7 @@ export interface DayRecord {
   abonoMin?: number; // missing minutes in 'abono' (generates ABS) or BH minutes in 'abono_legal' (no ABS)
   sourceMonthKey?: string; // 'YYYY-MM' origin month when viewing cross-month periods
   pausas?: DayPausasRecord; // daily NR-17 break registrations (10m, 20m, 10m)
+  motivoObservacao?: string; // ajuste / motivo/observação importado do PontoMais ou editado manualmente
 }
 
 export interface PeriodFilterSelection {

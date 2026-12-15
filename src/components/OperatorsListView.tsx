@@ -22,7 +22,8 @@ import {
   Trash2,
   Edit2,
   Eraser,
-  FileSpreadsheet
+  FileSpreadsheet,
+  FileUp
 } from 'lucide-react';
 
 interface OperatorsListViewProps {
@@ -39,6 +40,7 @@ interface OperatorsListViewProps {
   operatorHistoryCounts?: Record<string, number>;
   onOpenBulkImport?: () => void;
   contabilizarAbsPausa?: boolean;
+  onOpenPontomaisImport?: (supervisor?: string) => void;
 }
 
 type SortField = 'nome' | 'supervisor' | 'entrada' | 'minutosPerdidos' | 'minutosEscalados' | 'absMensal';
@@ -56,7 +58,8 @@ export const OperatorsListView: React.FC<OperatorsListViewProps> = ({
   onClearMonthAbs,
   operatorHistoryCounts = {},
   onOpenBulkImport,
-  contabilizarAbsPausa = false
+  contabilizarAbsPausa = false,
+  onOpenPontomaisImport
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSupervisor, setSelectedSupervisor] = useState<string>('todos');
@@ -220,6 +223,22 @@ export const OperatorsListView: React.FC<OperatorsListViewProps> = ({
               >
                 <Eraser className="w-3.5 h-3.5" />
                 <span>Zerar ABS do Mês</span>
+              </button>
+            )}
+
+            {onOpenPontomaisImport && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPontomaisImport(
+                    selectedSupervisor !== 'todos' ? selectedSupervisor : undefined
+                  )
+                }
+                title="Importar relatório de jornada em PDF do PontoMais para a equipe selecionada"
+                className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/80 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800/60 rounded-lg btn-press whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>PDF Pontomais</span>
               </button>
             )}
 

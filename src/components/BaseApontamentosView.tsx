@@ -78,6 +78,7 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
     status: StatusType;
     atraso: number;
     abonoMin: number;
+    motivoObservacao: string;
   } | null>(null);
 
   // Filtered operators
@@ -110,6 +111,9 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
             editingCell.status === 'abono' || editingCell.status === 'abono_legal'
               ? editingCell.abonoMin
               : undefined,
+          ...(editingCell.motivoObservacao.trim()
+            ? { motivoObservacao: editingCell.motivoObservacao.trim() }
+            : { motivoObservacao: undefined }),
           sourceMonthKey: recMonthKey
         };
       }
@@ -386,7 +390,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                               abonoMin:
                                 d.status === 'abono' || d.status === 'abono_legal'
                                   ? validAbono
-                                  : Math.max(0, op.jornadaMin - Math.min(120, op.jornadaMin))
+                                  : Math.max(0, op.jornadaMin - Math.min(120, op.jornadaMin)),
+                              motivoObservacao: d.motivoObservacao || ''
                             })
                           }
                           className={`py-1 px-0.5 text-center border-r border-slate-100 dark:border-slate-800/80 cursor-pointer hover:ring-2 hover:ring-[#006772] hover:z-10 transition-all select-none ${
@@ -406,7 +411,7 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                               : isAfastamento
                               ? '(Afastamento — sem ABS)'
                               : ''
-                          }${extraPausaMin > 0 ? ` [+${extraPausaMin}m pausa ABS]` : ''} (Clique para alterar)`}
+                          }${extraPausaMin > 0 ? ` [+${extraPausaMin}m pausa ABS]` : ''}${d.motivoObservacao ? ` · Obs: ${d.motivoObservacao}` : ''} (Clique para alterar)`}
                         >
                           <div
                             className={`w-6 h-6 mx-auto rounded flex items-center justify-center text-[9px] font-bold ${
@@ -634,6 +639,24 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                   )}
                 </div>
               )}
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  Ajuste (Motivo / Observação):
+                </label>
+                <input
+                  type="text"
+                  value={editingCell.motivoObservacao}
+                  onChange={(e) =>
+                    setEditingCell({
+                      ...editingCell,
+                      motivoObservacao: e.target.value
+                    })
+                  }
+                  placeholder="Ex: Ajuste | atestado médico, Saída Autoriza BH..."
+                  className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30"
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">

@@ -73,7 +73,8 @@ import {
   MessageSquare,
   AlertTriangle,
   FileWarning,
-  ShieldAlert
+  ShieldAlert,
+  FileUp
 } from 'lucide-react';
 
 interface AbsOperatorViewProps {
@@ -100,6 +101,7 @@ interface AbsOperatorViewProps {
   delayFollowUps?: DelayFollowUpRecord[];
   onOpenDelayFollowUpPage?: () => void;
   contabilizarAbsPausa?: boolean;
+  onOpenPontomaisImport?: (supervisor?: string) => void;
 }
 
 export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
@@ -125,7 +127,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
   operatorHistoryEvents = [],
   delayFollowUps = [],
   onOpenDelayFollowUpPage,
-  contabilizarAbsPausa = false
+  contabilizarAbsPausa = false,
+  onOpenPontomaisImport
 }) => {
   const { year, month } = parseMonthKey(selectedMonthKey);
   const monthLabel = formatMonthLabel(selectedMonthKey);
@@ -306,6 +309,48 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     onUpdateDays(operator.id, updated);
   };
 
+  const handleQuickActionSelect = (slotKey: string, action: string) => {
+    if (!action) return;
+    switch (action) {
+      case 'ok':
+        handleSetRowQuick(slotKey, 'dia ok', 0);
+        break;
+      case 'atraso_15':
+        handleSetRowQuick(slotKey, 'dia ok/atraso', 15);
+        break;
+      case 'atraso_30':
+        handleSetRowQuick(slotKey, 'dia ok/atraso', 30);
+        break;
+      case 'abono':
+        handleSetRowQuick(slotKey, 'abono', 0);
+        break;
+      case 'abono_legal':
+        handleSetRowQuick(slotKey, 'abono_legal', 0);
+        break;
+      case 'banco_horas_integral':
+        handleSetRowQuick(slotKey, 'banco_horas_integral', 0);
+        break;
+      case 'folga_aniversario':
+        handleSetRowQuick(slotKey, 'folga_aniversario', 0);
+        break;
+      case 'afastamento':
+        handleSetRowQuick(slotKey, 'afastamento', 0);
+        break;
+      case 'folga':
+        handleSetRowQuick(slotKey, 'folga', 0);
+        break;
+      case 'falta':
+        handleSetRowQuick(slotKey, 'falta', 0);
+        break;
+      case 'atestado':
+        handleSetRowQuick(slotKey, 'atestado', 0);
+        break;
+      case 'suspensão':
+        handleSetRowQuick(slotKey, 'suspensão', 0);
+        break;
+    }
+  };
+
   // Toggle a single break (D1 10m, Lanche 20m, D2 10m) directly from a day row
   const handleToggleRowBreak = (slotKey: string, breakKey: BreakKey) => {
     setSelectedBreakSlotKey(slotKey);
@@ -318,6 +363,23 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
           ...(d.pausas || {}),
           [breakKey]: nextEntry
         }
+      };
+    });
+    onUpdateDays(operator.id, updated);
+  };
+
+  // Update Ajuste / Motivo / Observação text for a day row
+  const handleMotivoObservacaoChange = (slotKey: string, text: string) => {
+    const updated = dias.map(d => {
+      if (getSlotKey(d.sourceMonthKey || selectedMonthKey, d.dia) !== slotKey) return d;
+      if (!text) {
+        const next = { ...d };
+        delete next.motivoObservacao;
+        return next;
+      }
+      return {
+        ...d,
+        motivoObservacao: text
       };
     });
     onUpdateDays(operator.id, updated);
@@ -559,8 +621,23 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
             ))}
           </div>
 
-          {/* Prev/Next Navigation */}
-          <div className="flex items-center gap-2 shrink-0 self-end lg:self-auto">
+          {/* Prev/Next Navigation & Pontomais PDF Import */}
+          <div className="flex items-center gap-2 shrink-0 self-end lg:self-auto flex-wrap">
+            {onOpenPontomaisImport && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPontomaisImport(
+                    selectedSupervisor !== 'todos' ? selectedSupervisor : operator?.supervisor
+                  )
+                }
+                title="Importar relatório de jornada em PDF do PontoMais para preencher faltas, atrasos, pausas e motivos"
+                className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/90 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>Importar PDF Pontomais</span>
+              </button>
+            )}
             <span className="hidden sm:inline text-[11px] text-slate-400 font-mono">
               [← / →]
             </span>
@@ -1220,22 +1297,25 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-20 bg-[#005059] text-white font-semibold text-[11px] uppercase tracking-wider">
               <tr>
-                <th className="py-3 px-4 w-24 text-center border-r border-[#00383f]">
+                <th className="py-2 px-2 w-20 text-center whitespace-nowrap border-r border-[#00383f]">
                   Dia
                 </th>
-                <th className="py-3 px-4 w-56 text-left border-r border-[#00383f]">
+                <th className="py-2 px-2 w-48 text-left whitespace-nowrap border-r border-[#00383f]">
                   Status do Dia
                 </th>
-                <th className="py-3 px-4 w-72 text-center border-r border-[#00383f]">
+                <th className="py-2 px-2 w-60 text-center whitespace-nowrap border-r border-[#00383f]">
                   Ocorrência / Minutos
                 </th>
-                <th className="py-3 px-4 w-32 text-right border-r border-[#00383f]">
+                <th className="py-2 px-2.5 w-24 text-right whitespace-nowrap border-r border-[#00383f]">
                   ABS Diário
                 </th>
-                <th className="py-3 px-3 w-36 text-center border-r border-[#00383f]">
+                <th className="py-2 px-2 w-28 text-center whitespace-nowrap border-r border-[#00383f]">
                   Pausas (10/20/10)
                 </th>
-                <th className="py-3 px-4 text-center">
+                <th className="py-2 px-2 min-w-[160px] text-left whitespace-nowrap border-r border-[#00383f]">
+                  Ajuste (Motivo/Obs.)
+                </th>
+                <th className="py-2 px-2 w-36 text-center whitespace-nowrap">
                   Ações Rápidas
                 </th>
               </tr>
@@ -1290,13 +1370,13 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     }`}
                   >
                     {/* Dia */}
-                    <td className="py-2 px-3 text-center border-r border-slate-100 dark:border-slate-800">
-                      <div className="flex items-center justify-center gap-1.5 font-mono tabular-nums">
-                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                    <td className="py-1 px-2 text-center whitespace-nowrap border-r border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center justify-center gap-1 font-mono tabular-nums">
+                        <span className="font-bold text-[11px] text-slate-800 dark:text-slate-200">
                           {dayCellText}
                         </span>
                         <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                          className={`text-[10px] font-semibold px-1 py-0.5 rounded leading-none ${
                             isWeekend
                               ? 'text-amber-800 dark:text-amber-300 bg-amber-100/90 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 font-bold'
                               : 'text-slate-500 dark:text-slate-400'
@@ -1308,11 +1388,11 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     </td>
 
                     {/* Status */}
-                    <td className="py-1.5 px-3 border-r border-slate-100 dark:border-slate-800">
+                    <td className="py-1 px-2 border-r border-slate-100 dark:border-slate-800">
                       <select
                         value={d.status}
                         onChange={(e) => handleStatusChange(slotKey, e.target.value as StatusType)}
-                        className={`w-full h-8 px-2.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${getStatusBadgeClass(
+                        className={`w-full h-7 px-2 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${getStatusBadgeClass(
                           d.status
                         )}`}
                       >
@@ -1325,9 +1405,9 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     </td>
 
                     {/* Ocorrência / Minutos */}
-                    <td className="py-1.5 px-3 text-center border-r border-slate-100 dark:border-slate-800">
+                    <td className="py-1 px-2 text-center border-r border-slate-100 dark:border-slate-800">
                       {d.status === 'abono' || d.status === 'abono_legal' ? (
-                        <div className="flex flex-col items-center gap-1">
+                        <div className="flex flex-col items-center gap-0.5 leading-tight">
                           <div className="flex items-center justify-center gap-1">
                             <span
                               className={`text-[10px] font-semibold ${
@@ -1351,7 +1431,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                                 )
                               }
                               title="Informe quantos minutos o colaborador trabalhou/logou no dia"
-                              className={`w-16 text-center font-mono h-7 px-1.5 text-xs rounded border font-bold ${
+                              className={`w-14 text-center font-mono h-6 px-1 text-[11px] rounded border font-bold ${
                                 d.status === 'abono'
                                   ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-950 dark:text-orange-100 border-orange-300 dark:border-orange-700'
                                   : 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-950 dark:text-cyan-100 border-cyan-300 dark:border-cyan-700'
@@ -1370,7 +1450,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                                       d.status as 'abono' | 'abono_legal'
                                     )
                                   }
-                                  className={`px-1.5 py-0.5 text-[10px] font-mono rounded cursor-pointer transition-colors ${
+                                  className={`px-1 py-0.5 text-[10px] font-mono rounded cursor-pointer transition-colors leading-none ${
                                     workedMinAbono === Math.min(operator.jornadaMin, mins)
                                       ? d.status === 'abono'
                                         ? 'bg-orange-600 text-white font-bold'
@@ -1387,26 +1467,26 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                             </div>
                           </div>
                           {d.status === 'abono' ? (
-                            <span className="text-[10px] font-mono font-semibold text-orange-700 dark:text-orange-300">
-                              Faltantes: <strong>{validAbono} min</strong> ({formatMinutesToHours(validAbono)}) · gera ABS
+                            <span className="text-[10px] font-mono font-semibold text-orange-700 dark:text-orange-300 whitespace-nowrap">
+                              Falt.: <strong>{validAbono}m</strong> ({formatMinutesToHours(validAbono)}) · ABS
                             </span>
                           ) : (
-                            <span className="text-[10px] font-mono font-semibold text-cyan-700 dark:text-cyan-300">
-                              Saída Prog. BH: <strong>{validAbono} min</strong> ({formatMinutesToHours(validAbono)}) · 0 ABS
+                            <span className="text-[10px] font-mono font-semibold text-cyan-700 dark:text-cyan-300 whitespace-nowrap">
+                              Saída BH: <strong>{validAbono}m</strong> ({formatMinutesToHours(validAbono)}) · 0 ABS
                             </span>
                           )}
                         </div>
                       ) : d.status === 'banco_horas_integral' ? (
-                        <span className="inline-block px-2.5 py-1 text-[11px] font-mono font-semibold rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50">
-                          BH Integral ({operator.jornadaMin}m · sem ABS)
+                        <span className="inline-block px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50 whitespace-nowrap">
+                          BH Integral ({operator.jornadaMin}m · 0 ABS)
                         </span>
                       ) : d.status === 'folga_aniversario' ? (
-                        <span className="inline-block px-2.5 py-1 text-[11px] font-mono font-semibold rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50">
-                          Folga Aniversário (sem ABS)
+                        <span className="inline-block px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 whitespace-nowrap">
+                          Folga Aniversário (0 ABS)
                         </span>
                       ) : d.status === 'afastamento' ? (
-                        <span className="inline-block px-2.5 py-1 text-[11px] font-mono font-semibold rounded bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800/50">
-                          Afastamento (sem ABS)
+                        <span className="inline-block px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800/50 whitespace-nowrap">
+                          Afastamento (0 ABS)
                         </span>
                       ) : (
                         <div className="flex items-center justify-center gap-1">
@@ -1417,7 +1497,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                             value={d.status === 'dia ok/atraso' ? d.atraso : 0}
                             disabled={d.status !== 'dia ok/atraso'}
                             onChange={(e) => handleAtrasoChange(slotKey, parseInt(e.target.value) || 0)}
-                            className={`w-20 text-center font-mono h-7 px-2 text-xs rounded border transition-colors ${
+                            className={`w-16 text-center font-mono h-7 px-1.5 text-[11px] rounded border transition-colors ${
                               d.status === 'dia ok/atraso'
                                 ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 font-bold border-amber-300 dark:border-amber-700'
                                 : 'bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 border-slate-200 dark:border-slate-700 cursor-not-allowed'
@@ -1427,7 +1507,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                           <span className="text-[10px] text-slate-400 font-mono">min</span>
 
                           {d.status === 'dia ok/atraso' && (
-                            <div className="flex items-center gap-0.5 ml-1">
+                            <div className="flex items-center gap-0.5 ml-0.5">
                               <button
                                 type="button"
                                 onClick={() => handleAtrasoChange(slotKey, d.atraso + 15)}
@@ -1451,7 +1531,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     </td>
 
                     {/* ABS Diário */}
-                    <td className="py-2 px-4 text-right border-r border-slate-100 dark:border-slate-800 font-mono tabular-nums">
+                    <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-slate-100 dark:border-slate-800 font-mono tabular-nums text-[11px] leading-tight">
                       {d.status === 'abono' ? (
                         <div>
                           <span className="text-orange-700 dark:text-orange-300 font-bold block">
@@ -1531,7 +1611,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                     </td>
 
                     {/* Pausas NR-17 (D1 10m / L 20m / D2 10m) */}
-                    <td className="py-1.5 px-2 text-center border-r border-slate-100 dark:border-slate-800">
+                    <td className="py-1 px-1.5 text-center whitespace-nowrap border-r border-slate-100 dark:border-slate-800">
                       {isWorkingDayForBreaks(d.status) ? (
                         <div className="flex items-center justify-center gap-1">
                           {BREAK_DEFINITIONS.map((def) => {
@@ -1550,7 +1630,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                                     ? `Excedida (${durText}m)`
                                     : 'Pendente (clique para registrar)'
                                 }`}
-                                className={`px-1.5 py-1 text-[10px] font-mono font-bold rounded transition-colors cursor-pointer ${
+                                className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded transition-colors cursor-pointer ${
                                   bStatus === 'realizada'
                                     ? 'bg-[#006772] text-white'
                                     : bStatus === 'excedida'
@@ -1568,122 +1648,46 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                       )}
                     </td>
 
-                    {/* Ações Rápidas por Linha */}
-                    <td className="py-1.5 px-3 text-center">
-                      <div className="flex items-center justify-center gap-1 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'dia ok', 0)}
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'dia ok'
-                              ? 'bg-[#006772] text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-teal-100 dark:hover:bg-teal-950/60'
-                          }`}
-                        >
-                          OK
-                        </button>
+                    {/* Ajuste (Motivo / Observação do PontoMais ou manual) */}
+                    <td className="py-1 px-2 border-r border-slate-100 dark:border-slate-800">
+                      <input
+                        type="text"
+                        value={d.motivoObservacao || ''}
+                        onChange={(e) => handleMotivoObservacaoChange(slotKey, e.target.value)}
+                        title={d.motivoObservacao || 'Motivo/Observação ou ajuste de ponto'}
+                        placeholder="Motivo / ajuste..."
+                        className={`w-full min-w-[155px] h-7 px-2 text-[11px] rounded border transition-colors focus:outline-hidden focus:ring-1 focus:ring-[#006772] ${
+                          d.motivoObservacao?.trim()
+                            ? 'bg-teal-50/70 dark:bg-teal-950/35 border-teal-200 dark:border-teal-800/70 text-slate-800 dark:text-slate-100 font-medium'
+                            : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-300 placeholder-slate-400'
+                        }`}
+                      />
+                    </td>
 
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'abono', 0)}
-                          title="Abono por declaração médica/universidade (horas faltantes geram ABS)"
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'abono'
-                              ? 'bg-orange-600 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-orange-100 dark:hover:bg-orange-950/60'
-                          }`}
-                        >
-                          Decl.
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'abono_legal', 0)}
-                          title="Abono Legal — Saída antecipada programada com Banco de Horas (não gera ABS)"
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'abono_legal'
-                              ? 'bg-cyan-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-cyan-100 dark:hover:bg-cyan-950/60'
-                          }`}
-                        >
-                          Abono Legal
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'banco_horas_integral', 0)}
-                          title="Banco de Horas Integral (não gera ABS)"
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'banco_horas_integral'
-                              ? 'bg-indigo-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/60'
-                          }`}
-                        >
-                          BH Int.
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'folga_aniversario', 0)}
-                          title="Folga Aniversário (não gera ABS)"
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'folga_aniversario'
-                              ? 'bg-emerald-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
-                          }`}
-                        >
-                          Aniv.
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'afastamento', 0)}
-                          title="Afastamento médico/licença (não gera ABS)"
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'afastamento'
-                              ? 'bg-violet-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-violet-100 dark:hover:bg-violet-950/60'
-                          }`}
-                        >
-                          Afast.
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'folga', 0)}
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'folga'
-                              ? 'bg-slate-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                          }`}
-                        >
-                          Folga
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'falta', 0)}
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'falta'
-                              ? 'bg-rose-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-rose-100 dark:hover:bg-rose-950/60'
-                          }`}
-                        >
-                          Falta
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSetRowQuick(slotKey, 'atestado', 0)}
-                          className={`px-2 py-1 text-[10px] rounded transition-colors cursor-pointer ${
-                            d.status === 'atestado'
-                              ? 'bg-blue-700 text-white font-bold'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-blue-100 dark:hover:bg-blue-950/60'
-                          }`}
-                        >
-                          Atestado
-                        </button>
-                      </div>
+                    {/* Ações Rápidas por Linha (Menu Suspenso Compacto) */}
+                    <td className="py-1 px-2 text-center whitespace-nowrap">
+                      <select
+                        value=""
+                        aria-label={`Ações rápidas para dia ${dayCellText}`}
+                        onChange={(e) => handleQuickActionSelect(slotKey, e.target.value)}
+                        className="w-full min-w-[128px] h-7 px-2 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#006772] dark:hover:border-teal-500 focus:outline-hidden focus:ring-1 focus:ring-[#006772] transition-colors cursor-pointer"
+                      >
+                        <option value="" disabled>
+                          Selecionar...
+                        </option>
+                        <option value="ok">Dia OK (0m)</option>
+                        <option value="atraso_15">Atraso 15m</option>
+                        <option value="atraso_30">Atraso 30m</option>
+                        <option value="abono">Declaração (ABS)</option>
+                        <option value="abono_legal">Abono Legal (BH)</option>
+                        <option value="banco_horas_integral">BH Integral</option>
+                        <option value="folga_aniversario">Folga Aniversário</option>
+                        <option value="afastamento">Afastamento</option>
+                        <option value="folga">Folga (DSR)</option>
+                        <option value="falta">Falta</option>
+                        <option value="atestado">Atestado</option>
+                        <option value="suspensão">Suspensão</option>
+                      </select>
                     </td>
 
                   </tr>

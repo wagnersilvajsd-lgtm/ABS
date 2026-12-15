@@ -67,6 +67,11 @@ import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { EditOperatorModal } from './components/EditOperatorModal';
 import { EditSupervisorModal } from './components/EditSupervisorModal';
 import { BulkImportOperatorsModal } from './components/BulkImportOperatorsModal';
+import {
+  PontomaisImportModal,
+  PontomaisApplyOperatorPatch
+} from './components/PontomaisImportModal';
+import { buildMergedDayRecord } from './utils/pontomaisPdf';
 import { formatPeriodSummary } from './components/PeriodCalendarPopover';
 import { BellRing, CheckCircle2, X, RotateCcw, CalendarRange, Eraser } from 'lucide-react';
 
@@ -159,10 +164,17 @@ export default function App() {
   const [isTransferInboxOpen, setIsTransferInboxOpen] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isClearMonthAbsConfirmOpen, setIsClearMonthAbsConfirmOpen] = useState(false);
+  const [isPontomaisModalOpen, setIsPontomaisModalOpen] = useState(false);
+  const [pontomaisTargetSup, setPontomaisTargetSup] = useState<string | undefined>(undefined);
   const [actionToast, setActionToast] = useState<{
     message: string;
     targetSupervisor?: string;
   } | null>(null);
+
+  const openPontomaisModal = (supervisor?: string) => {
+    setPontomaisTargetSup(supervisor);
+    setIsPontomaisModalOpen(true);
+  };
 
   const showActionToast = (message: string, targetSupervisor?: string) => {
     setActionToast({ message, targetSupervisor });
@@ -246,7 +258,8 @@ export default function App() {
           atraso: rec ? rec.atraso : 0,
           abonoMin: rec?.abonoMin,
           sourceMonthKey: slot.monthKey,
-          ...(rec?.pausas ? { pausas: rec.pausas } : {})
+          ...(rec?.pausas ? { pausas: rec.pausas } : {}),
+          ...(rec?.motivoObservacao ? { motivoObservacao: rec.motivoObservacao } : {})
         };
       });
       resolved[op.id] = {
@@ -955,7 +968,8 @@ export default function App() {
           status: d.status,
           atraso: d.atraso,
           ...(d.abonoMin !== undefined ? { abonoMin: d.abonoMin } : {}),
-          ...(d.pausas ? { pausas: d.pausas } : {})
+          ...(d.pausas ? { pausas: d.pausas } : {}),
+          ...(d.motivoObservacao ? { motivoObservacao: d.motivoObservacao } : {})
         };
         const arr = updatesByMonth.get(mKey) || [];
         arr.push(cleanRecord);
@@ -1019,7 +1033,8 @@ export default function App() {
       status: d.status === 'folga' ? ('folga' as StatusType) : ('dia ok' as StatusType),
       atraso: 0,
       abonoMin: undefined,
-      pausas: undefined
+      pausas: undefined,
+      motivoObservacao: undefined
     }));
 
     handleUpdateDays(operatorId, dias);
@@ -1039,7 +1054,8 @@ export default function App() {
             ...d,
             status: d.status === 'folga' ? ('folga' as StatusType) : ('dia ok' as StatusType),
             atraso: 0,
-            abonoMin: undefined
+            abonoMin: undefined,
+            motivoObservacao: undefined
           }))
         };
       });
@@ -1064,7 +1080,11 @@ export default function App() {
     const existingByDia = new Map((monthlyData[operatorId]?.dias || []).map(d => [d.dia, d]));
     const dias = generateMonthDays(year, month, opIdx, mode).map(d => {
       const prev = existingByDia.get(d.dia);
-      return prev?.pausas && d.status !== 'folga' ? { ...d, pausas: prev.pausas } : d;
+      return {
+        ...d,
+        ...(prev?.pausas && d.status !== 'folga' ? { pausas: prev.pausas } : {}),
+        ...(prev?.motivoObservacao ? { motivoObservacao: prev.motivoObservacao } : {})
+      };
     });
     handleUpdateDays(operatorId, dias);
   };
@@ -1374,7 +1394,8 @@ export default function App() {
                 status: rec.status,
                 atraso: rec.atraso,
                 ...(rec.abonoMin !== undefined ? { abonoMin: rec.abonoMin } : {}),
-                ...(prevRec?.pausas ? { pausas: prevRec.pausas } : {})
+                ...(prevRec?.pausas ? { pausas: prevRec.pausas } : {}),
+                ...(prevRec?.motivoObservacao ? { motivoObservacao: prevRec.motivoObservacao } : {})
               });
             });
             rawMonth[opId] = {
@@ -1391,6 +1412,87 @@ export default function App() {
 
     showActionToast(
       `Dados da planilha carregados: ${updates.matchedOperatorsCount} colaborador(es), ${updates.updatedDaysCount} apontamento(s) restaurado(s).`
+    );
+  };
+
+  // Handle PontoMais Jornada PDF import (populates status, atrasos, abonos, 3 breaks & Motivo/Observação)
+  const handleApplyPontomaisImport = (params: {
+    patches: PontomaisApplyOperatorPatch[];
+    includeBreaks: boolean;
+    periodoInicio?: string;
+    periodoFim?: string;
+    supervisorFiltro?: string;
+  }) => {
+    const affectedMonths = new Set<string>();
+    let totalDaysUpdated = 0;
+
+    setMonthlyDataByMonth(prev => {
+      const next = { ...prev };
+
+      params.patches.forEach(patch => {
+        const rowsByMonth = new Map<string, typeof patch.rows>();
+        patch.rows.forEach(r => {
+          affectedMonths.add(r.monthKey);
+          const list = rowsByMonth.get(r.monthKey) || [];
+          list.push(r);
+          rowsByMonth.set(r.monthKey, list);
+        });
+
+        rowsByMonth.forEach((monthRows, mKey) => {
+          const { year, month } = parseMonthKey(mKey);
+          const rawMonth = next[mKey] ? { ...next[mKey] } : {};
+          const opIdx = operators.findIndex(o => o.id === patch.operatorId);
+          const normalizedExisting = normalizeOperatorMonthlyDays(
+            rawMonth[patch.operatorId],
+            patch.operatorId,
+            year,
+            month,
+            opIdx >= 0 ? opIdx : 0
+          );
+
+          const existingByDia = new Map(normalizedExisting.dias.map(d => [d.dia, d]));
+          const updatedByDia = new Map<number, DayRecord>();
+
+          monthRows.forEach(row => {
+            const existing = existingByDia.get(row.dia);
+            updatedByDia.set(row.dia, buildMergedDayRecord(existing, row, params.includeBreaks));
+            totalDaysUpdated++;
+          });
+
+          rawMonth[patch.operatorId] = {
+            operatorId: patch.operatorId,
+            dias: normalizedExisting.dias.map(d => updatedByDia.get(d.dia) || d)
+          };
+          next[mKey] = rawMonth;
+        });
+      });
+
+      saveStoredMonthlyDataByMonth(next);
+      return next;
+    });
+
+    const primaryPdfMonth = Array.from(affectedMonths).sort()[0];
+    if (primaryPdfMonth && !selectedPeriod && primaryPdfMonth !== selectedMonthKey) {
+      setSelectedMonthKey(primaryPdfMonth);
+      saveStoredSelectedMonthKey(primaryPdfMonth);
+    }
+
+    const firstMatchedId = params.patches[0]?.operatorId;
+    if (firstMatchedId) {
+      const currentOp = operators.find(o => o.id === selectedOperatorId);
+      const isCurrentInPatches = params.patches.some(p => p.operatorId === selectedOperatorId);
+      if (!currentOp || !isCurrentInPatches) {
+        setSelectedOperatorId(firstMatchedId);
+        saveStoredSelectedOperatorId(firstMatchedId);
+      }
+    }
+
+    showActionToast(
+      `PDF PontoMais importado: ${params.patches.length} colaborador(es) e ${totalDaysUpdated} dia(s) atualizados${
+        params.periodoInicio && params.periodoFim
+          ? ` (${params.periodoInicio} a ${params.periodoFim})`
+          : ''
+      }!`
     );
   };
 
@@ -1574,6 +1676,7 @@ export default function App() {
             onOpenEditSupervisor={(name, linkedCount) => setEditSupervisorTarget({ name, linkedCount })}
             operatorHistoryCounts={operatorHistoryCounts}
             onOpenBulkImport={() => setIsBulkImportModalOpen(true)}
+            onOpenPontomaisImport={openPontomaisModal}
           />
         )}
         
@@ -1602,6 +1705,7 @@ export default function App() {
             delayFollowUps={delayFollowUps.filter(r => r.operatorId === selectedOperatorId)}
             onOpenDelayFollowUpPage={() => setActiveTab('acompanhamento-atrasos')}
             contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
+            onOpenPontomaisImport={openPontomaisModal}
           />
         )}
 
@@ -1620,6 +1724,7 @@ export default function App() {
             onClearMonthAbs={() => setIsClearMonthAbsConfirmOpen(true)}
             operatorHistoryCounts={operatorHistoryCounts}
             contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
+            onOpenPontomaisImport={openPontomaisModal}
           />
         )}
 
@@ -1694,6 +1799,16 @@ export default function App() {
         existingSupervisors={currentSupervisors}
         selectedMonthKey={selectedMonthKey}
         onBulkAddOperators={handleBulkAddOperators}
+      />
+
+      {/* PontoMais PDF Report Import Modal */}
+      <PontomaisImportModal
+        isOpen={isPontomaisModalOpen}
+        onClose={() => setIsPontomaisModalOpen(false)}
+        operationName={activeOperation?.nome || 'Operação'}
+        operators={activeOperationOperators}
+        targetSupervisor={pontomaisTargetSup}
+        onApplyImport={handleApplyPontomaisImport}
       />
 
       {/* Operator Profile & Pedagogical Scale Modal */}

@@ -44,7 +44,8 @@ import {
   SlidersHorizontal,
   CalendarDays,
   RotateCcw,
-  Check
+  Check,
+  FileUp
 } from 'lucide-react';
 
 interface OperacoesViewProps {
@@ -67,6 +68,7 @@ interface OperacoesViewProps {
   onOpenEditSupervisor: (supervisorName: string, linkedCount: number) => void;
   operatorHistoryCounts?: Record<string, number>;
   onOpenBulkImport?: () => void;
+  onOpenPontomaisImport?: (supervisor?: string) => void;
 }
 
 export const OperacoesView: React.FC<OperacoesViewProps> = ({
@@ -88,7 +90,8 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
   onOpenEditOperator,
   onOpenEditSupervisor,
   operatorHistoryCounts = {},
-  onOpenBulkImport
+  onOpenBulkImport,
+  onOpenPontomaisImport
 }) => {
   const activeMonthKey = selectedMonthKey || getDefaultMonthKey();
   const activeMonthLabel = formatMonthLabel(activeMonthKey);
@@ -954,14 +957,32 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsAddSupModalOpen(true)}
-            className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/80 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Adicionar Supervisor</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {onOpenPontomaisImport && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPontomaisImport(
+                    selectedSupFilter !== 'todos' ? selectedSupFilter : undefined
+                  )
+                }
+                title="Importar relatório de jornada em PDF do PontoMais por equipe"
+                className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>Importar PDF Pontomais</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsAddSupModalOpen(true)}
+              className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/80 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Adicionar Supervisor</span>
+            </button>
+          </div>
         </div>
 
         {supervisorStatsList.length === 0 ? (
@@ -1025,14 +1046,26 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                           {sup.totalOperadores} colaborador(es)
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenEditSupervisor(sup.supervisor, sup.totalOperadores)}
-                        title="Editar nome deste supervisor"
-                        className="w-8 h-8 flex items-center justify-center text-slate-400 hover:text-[#006772] dark:hover:text-[#2dd4bf] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors shrink-0 cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenPontomaisImport && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPontomaisImport(sup.supervisor)}
+                            title={`Importar PDF PontoMais da equipe de ${sup.supervisor}`}
+                            className="w-8 h-8 flex items-center justify-center text-[#006772] dark:text-[#2dd4bf] hover:bg-teal-50 dark:hover:bg-teal-950/50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors shrink-0 cursor-pointer"
+                          >
+                            <FileUp className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenEditSupervisor(sup.supervisor, sup.totalOperadores)}
+                          title="Editar nome deste supervisor"
+                          className="w-8 h-8 flex items-center justify-center text-slate-400 hover:text-[#006772] dark:hover:text-[#2dd4bf] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="mt-4 flex items-baseline justify-between gap-2">
@@ -1135,6 +1168,21 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                 </option>
               ))}
             </select>
+
+            {onOpenPontomaisImport && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPontomaisImport(
+                    selectedSupFilter !== 'todos' ? selectedSupFilter : undefined
+                  )
+                }
+                className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>PDF Pontomais</span>
+              </button>
+            )}
 
             {onOpenBulkImport && (
               <button
