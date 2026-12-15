@@ -351,6 +351,18 @@ export default function App() {
   const handleChangeSupervisorView = (sup: string) => {
     setActiveSupervisorView(sup);
     saveStoredActiveSupervisorView(sup);
+    if (sup !== 'gestor') {
+      const supLower = sup.toLowerCase().trim();
+      const matchingOps = activeOperationOperators.filter(
+        op => op.supervisor.toLowerCase().trim() === supLower
+      );
+      if (
+        matchingOps.length > 0 &&
+        !matchingOps.some(op => op.id === selectedOperatorId)
+      ) {
+        handleSelectOperator(matchingOps[0].id);
+      }
+    }
   };
 
   // Profile operator object
@@ -954,6 +966,15 @@ export default function App() {
   // Jump from another tab directly to audit an operator
   const handleSelectOperatorForAudit = (id: string) => {
     handleSelectOperator(id);
+    const targetOp = operators.find(op => op.id === id);
+    if (
+      targetOp &&
+      activeSupervisorView !== 'gestor' &&
+      targetOp.supervisor.toLowerCase().trim() !== activeSupervisorView.toLowerCase().trim()
+    ) {
+      setActiveSupervisorView(targetOp.supervisor);
+      saveStoredActiveSupervisorView(targetOp.supervisor);
+    }
     setActiveTab('abs-operador');
   };
 
@@ -1093,8 +1114,25 @@ export default function App() {
   const handleSelectOperation = (id: string) => {
     setSelectedOperationId(id);
     saveStoredSelectedOperationId(id);
-    const firstOp = operators.find(op => (op.operacaoId || 'caern') === id);
-    const nextOpId = firstOp?.id || '';
+    const opList = operators.filter(op => (op.operacaoId || 'caern') === id);
+    const targetOp = operations.find(o => o.id === id);
+    let nextView = activeSupervisorView;
+    if (activeSupervisorView !== 'gestor') {
+      const viewLower = activeSupervisorView.toLowerCase().trim();
+      const existsInTarget =
+        opList.some(op => op.supervisor.toLowerCase().trim() === viewLower) ||
+        (targetOp?.supervisores || []).some(s => s.toLowerCase().trim() === viewLower);
+      if (!existsInTarget) {
+        nextView = 'gestor';
+        setActiveSupervisorView('gestor');
+        saveStoredActiveSupervisorView('gestor');
+      }
+    }
+    const matchingFirst =
+      nextView !== 'gestor'
+        ? opList.find(op => op.supervisor.toLowerCase().trim() === nextView.toLowerCase().trim())
+        : opList[0];
+    const nextOpId = (matchingFirst || opList[0])?.id || '';
     setSelectedOperatorId(nextOpId);
     saveStoredSelectedOperatorId(nextOpId);
   };
@@ -1683,6 +1721,7 @@ export default function App() {
         {activeTab === 'abs-operador' && (
           <AbsOperatorView
             operationName={activeOperation?.nome || 'Operação'}
+            activeSupervisorView={activeSupervisorView}
             operators={activeOperationOperators}
             currentOperatorId={selectedOperatorId}
             onSelectOperator={handleSelectOperator}

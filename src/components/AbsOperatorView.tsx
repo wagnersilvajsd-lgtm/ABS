@@ -79,6 +79,7 @@ import {
 
 interface AbsOperatorViewProps {
   operationName?: string;
+  activeSupervisorView?: string;
   operators: Operator[];
   currentOperatorId: string;
   onSelectOperator: (id: string) => void;
@@ -106,6 +107,7 @@ interface AbsOperatorViewProps {
 
 export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
   operationName = 'Operação',
+  activeSupervisorView = 'gestor',
   operators,
   currentOperatorId,
   onSelectOperator,
@@ -138,18 +140,16 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     [selectedPeriod, selectedMonthKey, monthLabel]
   );
   const monthWeekends = useMemo(() => getMonthWeekends(year, month), [year, month]);
-  const [selectedSupervisor, setSelectedSupervisor] = useState<string>('todos');
+  const effectiveSupervisor =
+    activeSupervisorView && activeSupervisorView !== 'gestor'
+      ? activeSupervisorView
+      : 'todos';
   const [opSearchTerm, setOpSearchTerm] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [dayFilter, setDayFilter] = useState<'todos' | 'desvios' | 'faltas' | 'abonos' | 'folgas' | 'fds'>('todos');
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
   const [selectedBreakSlotKey, setSelectedBreakSlotKey] = useState<string | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<OperatorAttachment | null>(null);
-
-  // List of distinct supervisors from current operators
-  const availableSupervisors = useMemo(() => {
-    return Array.from(new Set(operators.map(op => op.supervisor).filter(Boolean))).sort();
-  }, [operators]);
 
   // Count of operators per supervisor
   const supervisorCounts = useMemo(() => {
@@ -160,18 +160,24 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     return counts;
   }, [operators]);
 
-  // Operators filtered by supervisor & search query
+  // Clear search term when top supervisor view changes
+  useEffect(() => {
+    setOpSearchTerm('');
+  }, [effectiveSupervisor]);
+
+  // Operators filtered by top Visão supervisor & search query
   const operatorsBySupervisor = useMemo(() => {
     let list = operators;
-    if (selectedSupervisor !== 'todos') {
-      list = list.filter(op => op.supervisor.toLowerCase() === selectedSupervisor.toLowerCase());
+    if (effectiveSupervisor !== 'todos') {
+      const supLower = effectiveSupervisor.toLowerCase().trim();
+      list = list.filter(op => op.supervisor.toLowerCase().trim() === supLower);
     }
     if (opSearchTerm.trim()) {
       const term = opSearchTerm.toLowerCase();
       list = list.filter(op => op.nome.toLowerCase().includes(term) || op.entrada.includes(term));
     }
     return list;
-  }, [operators, selectedSupervisor, opSearchTerm]);
+  }, [operators, effectiveSupervisor, opSearchTerm]);
 
   // Filtered index of active operator
   const currentFilteredIndex = useMemo(() => {
@@ -179,25 +185,21 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     return idx >= 0 ? idx : 0;
   }, [operatorsBySupervisor, currentOperatorId]);
 
-  const operator = operatorsBySupervisor[currentFilteredIndex] || operatorsBySupervisor[0] || operators[0];
+  const operator =
+    operatorsBySupervisor[currentFilteredIndex] ||
+    operatorsBySupervisor[0] ||
+    (effectiveSupervisor === 'todos' && !opSearchTerm.trim() ? operators[0] : undefined);
 
-  // Keep supervisor filter in sync if current operator changes externally
+  // Keep selected operator synced automatically when Visão supervisor changes
   useEffect(() => {
-    if (operator && selectedSupervisor !== 'todos' && operator.supervisor.toLowerCase() !== selectedSupervisor.toLowerCase()) {
-      setSelectedSupervisor(operator.supervisor);
+    if (effectiveSupervisor === 'todos' || opSearchTerm.trim()) return;
+    if (
+      operatorsBySupervisor.length > 0 &&
+      !operatorsBySupervisor.some(op => op.id === currentOperatorId)
+    ) {
+      onSelectOperator(operatorsBySupervisor[0].id);
     }
-  }, [currentOperatorId, operator, selectedSupervisor]);
-
-  // Switch supervisor filter and auto-select their first operator
-  const handleSupervisorFilterChange = (supervisor: string) => {
-    setSelectedSupervisor(supervisor);
-    if (supervisor !== 'todos') {
-      const matching = operators.filter(op => op.supervisor.toLowerCase() === supervisor.toLowerCase());
-      if (matching.length > 0 && (!operator || operator.supervisor.toLowerCase() !== supervisor.toLowerCase())) {
-        onSelectOperator(matching[0].id);
-      }
-    }
-  };
+  }, [effectiveSupervisor, operatorsBySupervisor, currentOperatorId, opSearchTerm, onSelectOperator]);
 
   // Operator monthly records
   const opData = monthlyData[operator?.id] || {
@@ -561,7 +563,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
     }
   };
 
-  if (!operator) {
+  if (operators.length === 0) {
     return (
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-10 text-center">
         <Users className="w-10 h-10 text-[#006772] mx-auto mb-3 opacity-80" />
@@ -586,39 +588,53 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         </div>
       )}
 
-      {/* Bar 1: Supervisor Filter, Operator Selector & Prev/Next Navigation */}
-      <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Supervisor Segmented Filter */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
-              Equipe:
-            </span>
-            <button
-              type="button"
-              onClick={() => handleSupervisorFilterChange('todos')}
-              className={`h-8 px-3 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                selectedSupervisor === 'todos'
-                  ? 'bg-[#006772] text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              Todos ({operators.length})
-            </button>
-            {availableSupervisors.map((sup) => (
-              <button
-                key={sup}
-                type="button"
-                onClick={() => handleSupervisorFilterChange(sup)}
-                className={`h-8 px-3 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                  selectedSupervisor.toLowerCase() === sup.toLowerCase()
-                    ? 'bg-[#006772] text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
+      {/* Bar 1: Operator Selector, Search & Prev/Next Navigation */}
+      <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+          {/* Selector & Search */}
+          <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+            <div className="md:col-span-7">
+              <label className="sr-only" htmlFor="abs-operator-select">
+                Selecionar Colaborador
+              </label>
+              <select
+                id="abs-operator-select"
+                value={operator?.id || ''}
+                onChange={(e) => onSelectOperator(e.target.value)}
+                disabled={operatorsBySupervisor.length === 0}
+                className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold text-xs rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/40 transition-colors cursor-pointer truncate disabled:opacity-60"
               >
-                {sup} ({supervisorCounts[sup] || 0})
-              </button>
-            ))}
+                {operatorsBySupervisor.length === 0 ? (
+                  <option value="">Nenhum colaborador encontrado</option>
+                ) : (
+                  operatorsBySupervisor.map((op) => (
+                    <option key={op.id} value={op.id}>
+                      {op.nome} {effectiveSupervisor === 'todos' ? `— ${op.supervisor}` : ''} ({op.entrada}–{op.saida})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="md:col-span-5 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={opSearchTerm}
+                onChange={(e) => setOpSearchTerm(e.target.value)}
+                placeholder="Buscar colaborador por nome ou turno..."
+                className="w-full h-9 pl-9 pr-14 text-xs bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30"
+              />
+              {opSearchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setOpSearchTerm('')}
+                  className="absolute right-2 top-1.5 px-2 py-1 text-[10px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 bg-slate-200/80 dark:bg-slate-700 rounded cursor-pointer"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Prev/Next Navigation & Pontomais PDF Import */}
@@ -628,7 +644,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                 type="button"
                 onClick={() =>
                   onOpenPontomaisImport(
-                    selectedSupervisor !== 'todos' ? selectedSupervisor : operator?.supervisor
+                    effectiveSupervisor !== 'todos' ? effectiveSupervisor : operator?.supervisor
                   )
                 }
                 title="Importar relatório de jornada em PDF do PontoMais para preencher faltas, atrasos, pausas e motivos"
@@ -642,68 +658,42 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
               [← / →]
             </span>
             <span className="h-9 px-3 inline-flex items-center text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
-              {currentFilteredIndex + 1} / {operatorsBySupervisor.length}
+              {operatorsBySupervisor.length > 0 ? currentFilteredIndex + 1 : 0} / {operatorsBySupervisor.length}
             </span>
             <button
               type="button"
               onClick={handlePrevOperator}
+              disabled={operatorsBySupervisor.length === 0}
               title="Operador anterior (tecla ←)"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handleNextOperator}
+              disabled={operatorsBySupervisor.length === 0}
               title="Próximo operador (tecla →)"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
         </div>
-
-        {/* Selector & Search */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="md:col-span-7">
-            <label className="sr-only" htmlFor="abs-operator-select">
-              Selecionar Colaborador
-            </label>
-            <select
-              id="abs-operator-select"
-              value={operator?.id || ''}
-              onChange={(e) => onSelectOperator(e.target.value)}
-              className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold text-xs rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/40 transition-colors cursor-pointer truncate"
-            >
-              {operatorsBySupervisor.map((op) => (
-                <option key={op.id} value={op.id}>
-                  {op.nome} {selectedSupervisor === 'todos' ? `— ${op.supervisor}` : ''} ({op.entrada}–{op.saida})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-5 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={opSearchTerm}
-              onChange={(e) => setOpSearchTerm(e.target.value)}
-              placeholder="Buscar colaborador por nome ou turno..."
-              className="w-full h-9 pl-9 pr-14 text-xs bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30"
-            />
-            {opSearchTerm && (
-              <button
-                type="button"
-                onClick={() => setOpSearchTerm('')}
-                className="absolute right-2 top-1.5 px-2 py-1 text-[10px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 bg-slate-200/80 dark:bg-slate-700 rounded cursor-pointer"
-              >
-                Limpar
-              </button>
-            )}
-          </div>
-        </div>
       </section>
+
+      {!operator ? (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-10 text-center">
+          <Users className="w-9 h-9 text-[#006772] mx-auto mb-2.5 opacity-80" />
+          <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+            Nenhum colaborador encontrado para este filtro
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Limpe a busca ou selecione outra visão de supervisor no topo da tela.
+          </p>
+        </div>
+      ) : (
+        <>
 
       {/* Bar 2: Symmetrical 3-Column Summary Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
@@ -1976,6 +1966,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
           selectedMonthKey={selectedMonthKey}
           onSelectMonthKey={onSelectMonthKey}
         />
+      )}
+        </>
       )}
 
       <AttachmentPreviewModal
