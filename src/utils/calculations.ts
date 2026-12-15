@@ -18,6 +18,7 @@ export function calculateDayAbs(
   if (
     status === 'folga' ||
     status === 'folga_aniversario' ||
+    status === 'abono_feriado' ||
     status === 'banco_horas_integral' ||
     status === 'afastamento'
   ) {
@@ -85,6 +86,7 @@ export function calculateOperatorStats(
   let countAbonoLegal = 0;
   let minutosAbonoLegal = 0;
   let countFolgaAniversario = 0;
+  let countAbonoFeriado = 0;
   let countBancoHorasIntegral = 0;
   let countAfastamento = 0;
   let minutosEscalados = 0;
@@ -93,7 +95,7 @@ export function calculateOperatorStats(
   for (const d of dias) {
     const status = (d.status || '').trim().toLowerCase();
 
-    // Status vazio, folga DSR, folga aniversário, afastamento ou banco de horas integral NÃO entra em minutos escalados e NÃO gera ABS
+    // Status vazio, folga DSR, folga aniversário, abono feriado, afastamento ou banco de horas integral NÃO entra em minutos escalados e NÃO gera ABS
     if (status === 'folga' || !status) {
       countFolga++;
       continue;
@@ -101,6 +103,11 @@ export function calculateOperatorStats(
 
     if (status === 'folga_aniversario') {
       countFolgaAniversario++;
+      continue;
+    }
+
+    if (status === 'abono_feriado') {
+      countAbonoFeriado++;
       continue;
     }
 
@@ -203,6 +210,7 @@ export function calculateOperatorStats(
     diasAbonoLegal: countAbonoLegal,
     minutosAbonoLegal,
     diasFolgaAniversario: countFolgaAniversario,
+    diasAbonoFeriado: countAbonoFeriado,
     diasBancoHorasIntegral: countBancoHorasIntegral,
     diasAfastamento: countAfastamento,
     minutosPausaExcedida
@@ -265,6 +273,7 @@ export function calculateOperationSummary(
   let totalDiasAbonoLegal = 0;
   let totalMinutosAbonoLegal = 0;
   let totalFolgaAniversario = 0;
+  let totalAbonoFeriado = 0;
   let totalBancoHorasIntegral = 0;
   let totalAfastamentos = 0;
   let totalMinutosPausaExcedida = 0;
@@ -283,6 +292,7 @@ export function calculateOperationSummary(
       totalDiasAbonoLegal += stats.diasAbonoLegal;
       totalMinutosAbonoLegal += stats.minutosAbonoLegal;
       totalFolgaAniversario += stats.diasFolgaAniversario;
+      totalAbonoFeriado += stats.diasAbonoFeriado;
       totalBancoHorasIntegral += stats.diasBancoHorasIntegral;
       totalAfastamentos += stats.diasAfastamento;
       totalMinutosPausaExcedida += stats.minutosPausaExcedida;
@@ -315,6 +325,7 @@ export function calculateOperationSummary(
     totalDiasAbonoLegal,
     totalMinutosAbonoLegal,
     totalFolgaAniversario,
+    totalAbonoFeriado,
     totalBancoHorasIntegral,
     totalAfastamentos,
     totalMinutosPausaExcedida,

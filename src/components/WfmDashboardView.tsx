@@ -35,7 +35,8 @@ import {
   FileSpreadsheet,
   Activity,
   ShieldCheck,
-  Palette
+  Palette,
+  FileUp
 } from 'lucide-react';
 
 interface WfmDashboardViewProps {
@@ -47,6 +48,8 @@ interface WfmDashboardViewProps {
   onSelectOperatorForAudit: (operatorId: string) => void;
   selectedMonthKey: string;
   selectedPeriod?: PeriodFilterSelection | null;
+  activeSupervisorView?: string;
+  onOpenPontomaisImport?: (supervisor?: string) => void;
 }
 
 export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
@@ -57,7 +60,9 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
   onSelectMonthKey,
   onSelectOperatorForAudit,
   selectedMonthKey,
-  selectedPeriod = null
+  selectedPeriod = null,
+  activeSupervisorView = 'gestor',
+  onOpenPontomaisImport
 }) => {
   const [trendSupervisorFilter, setTrendSupervisorFilter] = useState<string>('todos');
   const [excelStyle, setExcelStyle] = useState<ExcelExportStyleConfig>(() => loadExcelStyleConfig());
@@ -297,6 +302,32 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
               <FileSpreadsheet className="w-3.5 h-3.5 text-[#f0ad35]" />
               <span>Relatório XLSX</span>
             </button>
+
+            {onOpenPontomaisImport && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPontomaisImport(
+                    activeSupervisorView && activeSupervisorView !== 'gestor'
+                      ? activeSupervisorView
+                      : undefined
+                  )
+                }
+                title={
+                  activeSupervisorView === 'gestor'
+                    ? 'Importar PDF consolidado do PontoMais para atualizar todos os supervisores e operadores'
+                    : `Importar PDF do PontoMais (${activeSupervisorView})`
+                }
+                className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg btn-press whitespace-nowrap cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>
+                  {activeSupervisorView === 'gestor'
+                    ? 'PDF Pontomais (Todos Sup.)'
+                    : 'PDF Pontomais'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -779,6 +810,7 @@ export const WfmDashboardView: React.FC<WfmDashboardViewProps> = ({
             <span>Atest.: {summary.totalAtestados}d</span>
             <span>Decl. ABS: {summary.totalDiasAbono}d</span>
             <span>BH/Aniv.: {summary.totalDiasAbonoLegal + summary.totalBancoHorasIntegral + summary.totalFolgaAniversario}d</span>
+            <span>Feriado: {summary.totalAbonoFeriado}d</span>
             <span>Afast.: {summary.totalAfastamentos}d</span>
           </div>
         </div>

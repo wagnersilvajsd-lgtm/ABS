@@ -69,6 +69,7 @@ interface OperacoesViewProps {
   operatorHistoryCounts?: Record<string, number>;
   onOpenBulkImport?: () => void;
   onOpenPontomaisImport?: (supervisor?: string) => void;
+  activeSupervisorView?: string;
 }
 
 export const OperacoesView: React.FC<OperacoesViewProps> = ({
@@ -91,7 +92,8 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
   onOpenEditSupervisor,
   operatorHistoryCounts = {},
   onOpenBulkImport,
-  onOpenPontomaisImport
+  onOpenPontomaisImport,
+  activeSupervisorView = 'gestor'
 }) => {
   const activeMonthKey = selectedMonthKey || getDefaultMonthKey();
   const activeMonthLabel = formatMonthLabel(activeMonthKey);
@@ -963,14 +965,26 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                 type="button"
                 onClick={() =>
                   onOpenPontomaisImport(
-                    selectedSupFilter !== 'todos' ? selectedSupFilter : undefined
+                    selectedSupFilter !== 'todos'
+                      ? selectedSupFilter
+                      : activeSupervisorView && activeSupervisorView !== 'gestor'
+                      ? activeSupervisorView
+                      : undefined
                   )
                 }
-                title="Importar relatório de jornada em PDF do PontoMais por equipe"
+                title={
+                  selectedSupFilter === 'todos' && activeSupervisorView === 'gestor'
+                    ? 'Importar PDF consolidado do PontoMais para todos os supervisores e atualizar a hierarquia'
+                    : 'Importar relatório de jornada em PDF do PontoMais por equipe'
+                }
                 className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileUp className="w-3.5 h-3.5" />
-                <span>Importar PDF Pontomais</span>
+                <span>
+                  {selectedSupFilter === 'todos' && activeSupervisorView === 'gestor'
+                    ? 'PDF Pontomais (Todos Sup.)'
+                    : 'Importar PDF Pontomais'}
+                </span>
               </button>
             )}
 
@@ -1174,13 +1188,21 @@ export const OperacoesView: React.FC<OperacoesViewProps> = ({
                 type="button"
                 onClick={() =>
                   onOpenPontomaisImport(
-                    selectedSupFilter !== 'todos' ? selectedSupFilter : undefined
+                    selectedSupFilter !== 'todos'
+                      ? selectedSupFilter
+                      : activeSupervisorView && activeSupervisorView !== 'gestor'
+                      ? activeSupervisorView
+                      : undefined
                   )
                 }
                 className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileUp className="w-3.5 h-3.5" />
-                <span>PDF Pontomais</span>
+                <span>
+                  {selectedSupFilter === 'todos' && activeSupervisorView === 'gestor'
+                    ? 'PDF Pontomais (Todos Sup.)'
+                    : 'PDF Pontomais'}
+                </span>
               </button>
             )}
 

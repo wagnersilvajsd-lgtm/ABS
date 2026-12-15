@@ -210,6 +210,9 @@ function parseMatrixStatusCode(rawVal: unknown, dia: number, sourceMonthKey: str
   if (upper === 'ANIV' || upper === 'FOLGA_ANIVERSARIO') {
     return { dia, status: 'folga_aniversario', atraso: 0, sourceMonthKey };
   }
+  if (upper === 'FR' || upper === 'FERIADO' || upper === 'ABONO_FERIADO' || upper === 'ABONO FERIADO') {
+    return { dia, status: 'abono_feriado', atraso: 0, sourceMonthKey };
+  }
   if (upper === 'AFAST' || upper === 'AFASTAMENTO') {
     return { dia, status: 'afastamento', atraso: 0, sourceMonthKey };
   }
@@ -280,6 +283,7 @@ const VALID_STATUSES = new Set<StatusType>([
   'abono_legal',
   'banco_horas_integral',
   'folga_aniversario',
+  'abono_feriado',
   'afastamento',
   'atestado',
   'falta',

@@ -70,7 +70,9 @@ import { EditSupervisorModal } from './components/EditSupervisorModal';
 import { BulkImportOperatorsModal } from './components/BulkImportOperatorsModal';
 import {
   PontomaisImportModal,
-  PontomaisApplyOperatorPatch
+  PontomaisApplyOperatorPatch,
+  PontomaisNewOperatorSpec,
+  PontomaisSupervisorUpdate
 } from './components/PontomaisImportModal';
 import { buildMergedDayRecord } from './utils/pontomaisPdf';
 import { formatPeriodSummary } from './components/PeriodCalendarPopover';
@@ -1536,23 +1538,117 @@ export default function App() {
     );
   };
 
-  // Handle PontoMais Jornada PDF import (populates status, atrasos, abonos, 3 breaks & Motivo/Observação)
+  // Handle PontoMais Jornada PDF import (supports single supervisor & Gestor Geral WFM multi-supervisor hierarchy sync)
   const handleApplyPontomaisImport = (params: {
     patches: PontomaisApplyOperatorPatch[];
     includeBreaks: boolean;
     periodoInicio?: string;
     periodoFim?: string;
     supervisorFiltro?: string;
+    syncHierarchy?: boolean;
+    supervisorUpdates?: PontomaisSupervisorUpdate[];
+    newOperatorsToCreate?: PontomaisNewOperatorSpec[];
   }) => {
     const affectedMonths = new Set<string>();
     let totalDaysUpdated = 0;
 
-    setMonthlyDataByMonth(prev => {
+    // 1. Build new operators requested directly from PDF (unmatched collaborators)
+    const createdOperators: Operator[] = [];
+    const createdPatches: PontomaisApplyOperatorPatch[] = [];
+    const nowStamp = Date.now();
+    (params.newOperatorsToCreate || []).forEach((spec, idx) => {
+      const newId = `op-pm-${nowStamp}-${idx}`;
+      const newOp: Operator = {
+        id: newId,
+        nome: spec.nome.trim().toUpperCase(),
+        supervisor: spec.supervisor.trim().toUpperCase() || 'A DEFINIR',
+        entrada: spec.entrada || '08:00:00',
+        saida: spec.saida || '14:20:00',
+        jornadaMin: spec.jornadaMin || activeOperation?.jornadaPadraoMin || 370,
+        offDayOfWeek: 1,
+        operacaoId: spec.operacaoId || activeOperation?.id || 'caern'
+      };
+      createdOperators.push(newOp);
+      createdPatches.push({
+        operatorId: newId,
+        rows: spec.rows
+      });
+    });
+
+    // 2. Collect supervisor updates & ensure all hierarchy supervisors exist in their operations
+    const supUpdateMap = new Map<string, string>();
+    const supervisorsByOperation = new Map<string, Set<string>>();
+    const registerSupForOp = (opId: string, supName: string) => {
+      const clean = supName.trim().toUpperCase();
+      if (!clean) return;
+      let set = supervisorsByOperation.get(opId);
+      if (!set) {
+        set = new Set<string>();
+        supervisorsByOperation.set(opId, set);
+      }
+      set.add(clean);
+    };
+
+    (params.supervisorUpdates || []).forEach((upd) => {
+      const cleanSup = upd.newSupervisor.trim().toUpperCase();
+      if (cleanSup) {
+        supUpdateMap.set(upd.operatorId, cleanSup);
+        registerSupForOp(upd.operacaoId || activeOperation?.id || 'caern', cleanSup);
+      }
+    });
+
+    createdOperators.forEach((op) => {
+      registerSupForOp(op.operacaoId || activeOperation?.id || 'caern', op.supervisor);
+    });
+
+    if (supervisorsByOperation.size > 0) {
+      setOperations((prev) => {
+        let changed = false;
+        const next = prev.map((op) => {
+          const toAdd = supervisorsByOperation.get(op.id);
+          if (!toAdd || toAdd.size === 0) return op;
+          const list = op.supervisores ? [...op.supervisores] : [];
+          let opChanged = false;
+          toAdd.forEach((supName) => {
+            if (!list.some((s) => s.toLowerCase().trim() === supName.toLowerCase())) {
+              list.push(supName);
+              opChanged = true;
+              changed = true;
+            }
+          });
+          return opChanged ? { ...op, supervisores: list } : op;
+        });
+        if (changed) {
+          saveStoredOperations(next);
+        }
+        return changed ? next : prev;
+      });
+    }
+
+    // 3. Apply operator hierarchy updates (supervisor moves + new operators)
+    let updatedOperatorsSnapshot = operators;
+    if (supUpdateMap.size > 0 || createdOperators.length > 0) {
+      updatedOperatorsSnapshot = [
+        ...operators.map((op) => {
+          const nextSup = supUpdateMap.get(op.id);
+          return nextSup ? { ...op, supervisor: nextSup } : op;
+        }),
+        ...createdOperators
+      ];
+      setOperators(updatedOperatorsSnapshot);
+      saveStoredOperators(updatedOperatorsSnapshot);
+    }
+
+    const opById = new Map(updatedOperatorsSnapshot.map((o) => [o.id, o]));
+    const allPatches = [...params.patches, ...createdPatches];
+
+    // 4. Merge attendance, delays, breaks & Motivo/Observação into monthlyDataByMonth
+    setMonthlyDataByMonth((prev) => {
       const next = { ...prev };
 
-      params.patches.forEach(patch => {
+      allPatches.forEach((patch, patchIdx) => {
         const rowsByMonth = new Map<string, typeof patch.rows>();
-        patch.rows.forEach(r => {
+        patch.rows.forEach((r) => {
           affectedMonths.add(r.monthKey);
           const list = rowsByMonth.get(r.monthKey) || [];
           list.push(r);
@@ -1562,19 +1658,19 @@ export default function App() {
         rowsByMonth.forEach((monthRows, mKey) => {
           const { year, month } = parseMonthKey(mKey);
           const rawMonth = next[mKey] ? { ...next[mKey] } : {};
-          const opIdx = operators.findIndex(o => o.id === patch.operatorId);
+          const opIdx = updatedOperatorsSnapshot.findIndex((o) => o.id === patch.operatorId);
           const normalizedExisting = normalizeOperatorMonthlyDays(
             rawMonth[patch.operatorId],
             patch.operatorId,
             year,
             month,
-            opIdx >= 0 ? opIdx : 0
+            opIdx >= 0 ? opIdx : patchIdx
           );
 
-          const existingByDia = new Map(normalizedExisting.dias.map(d => [d.dia, d]));
+          const existingByDia = new Map(normalizedExisting.dias.map((d) => [d.dia, d]));
           const updatedByDia = new Map<number, DayRecord>();
 
-          monthRows.forEach(row => {
+          monthRows.forEach((row) => {
             const existing = existingByDia.get(row.dia);
             updatedByDia.set(row.dia, buildMergedDayRecord(existing, row, params.includeBreaks));
             totalDaysUpdated++;
@@ -1582,7 +1678,7 @@ export default function App() {
 
           rawMonth[patch.operatorId] = {
             operatorId: patch.operatorId,
-            dias: normalizedExisting.dias.map(d => updatedByDia.get(d.dia) || d)
+            dias: normalizedExisting.dias.map((d) => updatedByDia.get(d.dia) || d)
           };
           next[mKey] = rawMonth;
         });
@@ -1598,22 +1694,36 @@ export default function App() {
       saveStoredSelectedMonthKey(primaryPdfMonth);
     }
 
-    const firstMatchedId = params.patches[0]?.operatorId;
+    const firstMatchedId = allPatches[0]?.operatorId;
     if (firstMatchedId) {
-      const currentOp = operators.find(o => o.id === selectedOperatorId);
-      const isCurrentInPatches = params.patches.some(p => p.operatorId === selectedOperatorId);
+      const currentOp = updatedOperatorsSnapshot.find((o) => o.id === selectedOperatorId);
+      const isCurrentInPatches = allPatches.some((p) => p.operatorId === selectedOperatorId);
       if (!currentOp || !isCurrentInPatches) {
         setSelectedOperatorId(firstMatchedId);
         saveStoredSelectedOperatorId(firstMatchedId);
       }
     }
 
+    const updatedSupervisors = new Set<string>();
+    allPatches.forEach((p) => {
+      const op = opById.get(p.operatorId);
+      if (op?.supervisor) updatedSupervisors.add(op.supervisor.trim().toUpperCase());
+    });
+
+    const extraHierarchyNotes: string[] = [];
+    if (supUpdateMap.size > 0) {
+      extraHierarchyNotes.push(`${supUpdateMap.size} vínculo(s) de supervisor atualizado(s)`);
+    }
+    if (createdOperators.length > 0) {
+      extraHierarchyNotes.push(`${createdOperators.length} novo(s) colaborador(es) cadastrado(s)`);
+    }
+
     showActionToast(
-      `PDF PontoMais importado: ${params.patches.length} colaborador(es) e ${totalDaysUpdated} dia(s) atualizados${
+      `PDF PontoMais importado: ${allPatches.length} colaborador(es) em ${updatedSupervisors.size} supervisor(es) e ${totalDaysUpdated} dia(s) atualizados${
         params.periodoInicio && params.periodoFim
           ? ` (${params.periodoInicio} a ${params.periodoFim})`
           : ''
-      }!`
+      }${extraHierarchyNotes.length > 0 ? ` · ${extraHierarchyNotes.join(', ')}` : ''}!`
     );
   };
 
@@ -1800,6 +1910,7 @@ export default function App() {
             operatorHistoryCounts={operatorHistoryCounts}
             onOpenBulkImport={() => setIsBulkImportModalOpen(true)}
             onOpenPontomaisImport={openPontomaisModal}
+            activeSupervisorView={activeSupervisorView}
           />
         )}
         
@@ -1849,6 +1960,7 @@ export default function App() {
             operatorHistoryCounts={operatorHistoryCounts}
             contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
             onOpenPontomaisImport={openPontomaisModal}
+            activeSupervisorView={activeSupervisorView}
           />
         )}
 
@@ -1864,6 +1976,8 @@ export default function App() {
             isWide={isMatrixWide}
             onToggleWide={() => setIsMatrixWide(w => !w)}
             contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
+            activeSupervisorView={activeSupervisorView}
+            onOpenPontomaisImport={openPontomaisModal}
           />
         )}
 
@@ -1895,6 +2009,8 @@ export default function App() {
             onSelectOperatorForAudit={handleSelectOperatorForAudit}
             selectedMonthKey={selectedMonthKey}
             selectedPeriod={selectedPeriod}
+            activeSupervisorView={activeSupervisorView}
+            onOpenPontomaisImport={openPontomaisModal}
           />
         )}
         </div>
@@ -1930,8 +2046,12 @@ export default function App() {
         isOpen={isPontomaisModalOpen}
         onClose={() => setIsPontomaisModalOpen(false)}
         operationName={activeOperation?.nome || 'Operação'}
+        activeOperationId={activeOperation?.id || 'caern'}
+        operations={operations}
         operators={activeOperationOperators}
+        allOperators={operators}
         targetSupervisor={pontomaisTargetSup}
+        isGestorMode={activeSupervisorView === 'gestor' && !pontomaisTargetSup}
         onApplyImport={handleApplyPontomaisImport}
       />
 

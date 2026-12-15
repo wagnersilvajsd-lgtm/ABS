@@ -61,6 +61,11 @@ export interface PontomaisOperatorReport {
   pageNumbers: number[];
   colaboradorPdf: string;
   supervisorFiltro?: string;
+  supervisorPdf?: string;
+  departamentoPdf?: string;
+  suggestedEntrada?: string;
+  suggestedSaida?: string;
+  suggestedJornadaMin?: number;
   periodoInicio?: string;
   periodoFim?: string;
   rows: PontomaisDayRow[];
@@ -72,6 +77,7 @@ export interface PontomaisOperatorReport {
 export interface PontomaisParseResult {
   totalPages: number;
   supervisorFiltro?: string;
+  detectedSupervisors: string[];
   periodoInicio?: string;
   periodoFim?: string;
   reports: PontomaisOperatorReport[];
@@ -418,8 +424,13 @@ function mapPontomaisDayStatus(
     return { status: 'folga', atraso: 0 };
   }
 
-  if (/\bFERIADO\b/.test(normMotivo) && !params.hasAnyPunch && params.debitoMin === 0) {
-    return { status: 'folga', atraso: 0 };
+  const isHolidayMotivo =
+    /\bFERIAD[OA]S?\b/.test(normMotivo) ||
+    (!/\bDECLARACAO\b/.test(normMotivo) &&
+      /\b(?:MUNICIPAL|ESTADUAL|ESTATUAL|NACIONAL)\b/.test(normMotivo));
+
+  if (isHolidayMotivo && !params.hasAnyPunch && params.horasNormaisMin === 0) {
+    return { status: 'abono_feriado', atraso: 0 };
   }
 
   if (
@@ -518,12 +529,149 @@ function assignTimeColumn(x: number, layout: ColumnLayout): { kind: 'punch'; ind
   return bestDist <= 16 ? bestTarget : null;
 }
 
+const GENERIC_SUPERVISOR_VALUES = new Set([
+  'TODOS',
+  'TODAS',
+  'GERAL',
+  'ATIVOS',
+  'ATIVO',
+  'NENHUM',
+  'NENHUMA',
+  'ALL'
+]);
+
+function isValidSupervisorName(val?: string): val is string {
+  if (!val) return false;
+  const trimmed = val.trim();
+  if (trimmed.length < 3) return false;
+  if (trimmed.includes(',')) return false;
+  const norm = normalizeText(trimmed);
+  if (!norm || GENERIC_SUPERVISOR_VALUES.has(norm)) return false;
+  if (/^\d+$/.test(norm)) return false;
+  return true;
+}
+
+function extractLabeledHeaderField(
+  sortedTokens: PdfTextToken[],
+  labelNormSet: Set<string>,
+  inlineRegex: RegExp,
+  minY = 640
+): string {
+  const inlineTok = sortedTokens.find(
+    (t) => t.y >= minY && inlineRegex.test(t.text.trim())
+  );
+  if (inlineTok) {
+    const m = inlineTok.text.trim().match(inlineRegex);
+    if (m?.[1]?.trim()) return m[1].trim();
+  }
+
+  const labelIdx = sortedTokens.findIndex(
+    (t) => t.y >= minY && labelNormSet.has(normalizeText(t.text))
+  );
+  if (labelIdx !== -1) {
+    const labelTok = sortedTokens[labelIdx];
+    const sameLine = sortedTokens
+      .filter((t, i) => i !== labelIdx && Math.abs(t.y - labelTok.y) <= 4 && t.x > labelTok.x)
+      .sort((a, b) => a.x - b.x)
+      .map((t) => t.text.trim())
+      .join(' ')
+      .replace(/^[:\-]\s*/, '')
+      .trim();
+    if (sameLine) return sameLine;
+  }
+  return '';
+}
+
+function inferScheduleFromRows(rows: PontomaisDayRow[]): {
+  suggestedEntrada?: string;
+  suggestedSaida?: string;
+  suggestedJornadaMin?: number;
+} {
+  const entradaCounts = new Map<string, number>();
+  const saidaCounts = new Map<string, number>();
+
+  for (const r of rows) {
+    if (r.entrada1 && HHMM_REGEX.test(r.entrada1)) {
+      const val = `${r.entrada1.padStart(5, '0')}:00`;
+      entradaCounts.set(val, (entradaCounts.get(val) || 0) + 1);
+    }
+    if (r.saida4 && HHMM_REGEX.test(r.saida4)) {
+      const val = `${r.saida4.padStart(5, '0')}:00`;
+      saidaCounts.set(val, (saidaCounts.get(val) || 0) + 1);
+    }
+  }
+
+  const pickTop = (map: Map<string, number>): string | undefined => {
+    let best: string | undefined;
+    let bestCount = 0;
+    map.forEach((count, key) => {
+      if (count > bestCount) {
+        best = key;
+        bestCount = count;
+      }
+    });
+    return best;
+  };
+
+  const suggestedEntrada = pickTop(entradaCounts);
+  const suggestedSaida = pickTop(saidaCounts);
+  let suggestedJornadaMin: number | undefined;
+  if (suggestedEntrada && suggestedSaida) {
+    const start = parseTimeToMinutes(suggestedEntrada.slice(0, 5));
+    const end = parseTimeToMinutes(suggestedSaida.slice(0, 5));
+    if (start !== null && end !== null) {
+      let span = end - start;
+      if (span <= 0) span += 1440;
+      if (span >= 180 && span <= 720) {
+        // Pontomais shifts of 6h20 (380m gross) correspond to 370m effective base in JSD
+        suggestedJornadaMin = span === 380 ? 370 : span;
+      }
+    }
+  }
+
+  return { suggestedEntrada, suggestedSaida, suggestedJornadaMin };
+}
+
+export function recomputePontomaisMatching(
+  result: PontomaisParseResult,
+  operators: Operator[],
+  targetSupervisor?: string
+): PontomaisParseResult {
+  const supSet = new Set<string>();
+  const reports = result.reports.map((rep) => {
+    const match = matchPontomaisOperator(
+      rep.colaboradorPdf,
+      operators,
+      targetSupervisor || rep.supervisorPdf
+    );
+    const matchedOp = match.operatorId
+      ? operators.find((o) => o.id === match.operatorId)
+      : undefined;
+    const effectiveSup = rep.supervisorPdf || matchedOp?.supervisor;
+    if (effectiveSup && isValidSupervisorName(effectiveSup)) {
+      supSet.add(effectiveSup);
+    }
+    return {
+      ...rep,
+      matchedOperatorId: match.operatorId,
+      matchedScore: match.score,
+      matchReason: match.reason
+    };
+  });
+
+  return {
+    ...result,
+    detectedSupervisors: Array.from(supSet),
+    reports
+  };
+}
+
 export function parsePontomaisPages(
   pages: Array<{ pageNumber: number; tokens: PdfTextToken[] }>,
   operators: Operator[],
   options: PontomaisParseOptions = {}
 ): PontomaisParseResult {
-  let detectedSupervisor: string | undefined;
+  const distinctFilterSupervisors = new Set<string>();
   let detectedInicio: string | undefined;
   let detectedFim: string | undefined;
 
@@ -532,30 +680,51 @@ export function parsePontomaisPages(
 
   for (const page of pages) {
     const sorted = [...page.tokens].sort((a, b) => b.y - a.y || a.x - b.x);
+    const { layout, headerY } = detectColumnLayout(sorted);
+    const headerMinY = Math.max(640, headerY + 4);
 
     // Extract page metadata
-    let pageCollaborator = '';
-    const colabIdx = sorted.findIndex((t) => normalizeText(t.text) === 'COLABORADOR');
-    if (colabIdx !== -1) {
-      const labelTok = sorted[colabIdx];
-      const sameLine = sorted
-        .filter((t, i) => i !== colabIdx && Math.abs(t.y - labelTok.y) <= 4 && t.x > labelTok.x)
-        .sort((a, b) => a.x - b.x)
-        .map((t) => t.text.trim())
-        .join(' ')
-        .trim();
-      if (sameLine) pageCollaborator = sameLine;
-    }
+    const pageCollaborator = extractLabeledHeaderField(
+      sorted,
+      new Set(['COLABORADOR']),
+      /^Colaborador\s*:\s*(.+)$/i,
+      headerMinY
+    );
 
     let pageSupervisor: string | undefined;
     const filterTok = sorted.find((t) => /Filtro por:/i.test(t.text));
     if (filterTok) {
-      const m = filterTok.text.match(/Equipe\s*-\s*(.+)$/i);
-      if (m?.[1]) {
+      const sameFilterLine = sorted
+        .filter((t) => Math.abs(t.y - filterTok.y) <= 4 && t.x >= filterTok.x)
+        .sort((a, b) => a.x - b.x)
+        .map((t) => t.text.trim())
+        .join(' ');
+      const m = sameFilterLine.match(/(?:Equipe|Supervisor|L[íi]der|Gestor)\s*[-:]\s*([^|;\n]+)/i);
+      if (m?.[1] && isValidSupervisorName(m[1])) {
         pageSupervisor = m[1].trim();
-        if (!detectedSupervisor) detectedSupervisor = pageSupervisor;
+        distinctFilterSupervisors.add(pageSupervisor);
       }
     }
+
+    if (!pageSupervisor) {
+      const explicitSup = extractLabeledHeaderField(
+        sorted,
+        new Set(['EQUIPE', 'SUPERVISOR', 'GESTOR', 'LIDER', 'RESPONSAVEL']),
+        /^(?:Equipe|Supervisor|Gestor|L[íi]der|Respons[áa]vel)\s*:\s*(.+)$/i,
+        headerMinY
+      );
+      if (isValidSupervisorName(explicitSup)) {
+        pageSupervisor = explicitSup;
+        distinctFilterSupervisors.add(pageSupervisor);
+      }
+    }
+
+    const pageDepartamento = extractLabeledHeaderField(
+      sorted,
+      new Set(['DEPARTAMENTO', 'SETOR', 'UNIDADE']),
+      /^(?:Departamento|Setor|Unidade)\s*:\s*(.+)$/i,
+      headerMinY
+    );
 
     let pagePeriodoInicio: string | undefined;
     let pagePeriodoFim: string | undefined;
@@ -580,12 +749,14 @@ export function parsePontomaisPages(
       const match = matchPontomaisOperator(
         effectiveName,
         operators,
-        options.targetSupervisor || pageSupervisor || detectedSupervisor
+        options.targetSupervisor || pageSupervisor
       );
       report = {
         pageNumbers: [page.pageNumber],
         colaboradorPdf: effectiveName,
-        supervisorFiltro: pageSupervisor || detectedSupervisor,
+        supervisorFiltro: pageSupervisor,
+        ...(pageSupervisor ? { supervisorPdf: pageSupervisor } : {}),
+        ...(pageDepartamento ? { departamentoPdf: pageDepartamento } : {}),
         periodoInicio: pagePeriodoInicio || detectedInicio,
         periodoFim: pagePeriodoFim || detectedFim,
         rows: [],
@@ -594,14 +765,21 @@ export function parsePontomaisPages(
         matchReason: match.reason
       };
       groupedByCollaborator.set(collabKey, report);
-    } else if (!report.pageNumbers.includes(page.pageNumber)) {
-      report.pageNumbers.push(page.pageNumber);
+    } else {
+      if (!report.pageNumbers.includes(page.pageNumber)) {
+        report.pageNumbers.push(page.pageNumber);
+      }
+      if (!report.supervisorPdf && pageSupervisor) {
+        report.supervisorPdf = pageSupervisor;
+        report.supervisorFiltro = pageSupervisor;
+      }
+      if (!report.departamentoPdf && pageDepartamento) {
+        report.departamentoPdf = pageDepartamento;
+      }
     }
 
     const matchedOperator = operators.find((o) => o.id === report!.matchedOperatorId);
     const jornadaMin = matchedOperator?.jornadaMin || 370;
-
-    const { layout, headerY } = detectColumnLayout(sorted);
 
     // Group tokens below header into Y-lines
     const bodyTokens = sorted.filter((t) => t.y < headerY - 4);
@@ -781,12 +959,32 @@ export function parsePontomaisPages(
     finalizeDraft();
   }
 
+  const detectedSupervisorsSet = new Set<string>(distinctFilterSupervisors);
+  const finalizedReports = Array.from(groupedByCollaborator.values()).map((rep) => {
+    const inferred = inferScheduleFromRows(rep.rows);
+    const matchedOp = rep.matchedOperatorId
+      ? operators.find((o) => o.id === rep.matchedOperatorId)
+      : undefined;
+    const effectiveSup = rep.supervisorPdf || matchedOp?.supervisor;
+    if (effectiveSup && isValidSupervisorName(effectiveSup)) {
+      detectedSupervisorsSet.add(effectiveSup);
+    }
+    return {
+      ...rep,
+      ...inferred
+    };
+  });
+
+  const singleFilterSupervisor =
+    distinctFilterSupervisors.size === 1 ? Array.from(distinctFilterSupervisors)[0] : undefined;
+
   return {
     totalPages: pages.length,
-    supervisorFiltro: detectedSupervisor,
+    supervisorFiltro: singleFilterSupervisor,
+    detectedSupervisors: Array.from(detectedSupervisorsSet),
     periodoInicio: detectedInicio,
     periodoFim: detectedFim,
-    reports: Array.from(groupedByCollaborator.values())
+    reports: finalizedReports
   };
 }
 

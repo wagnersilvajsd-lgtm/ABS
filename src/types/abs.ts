@@ -5,6 +5,7 @@ export type StatusType =
   | 'abono_legal' // Saída antecipada programada com banco de horas (NÃO gera ABS)
   | 'banco_horas_integral' // Dia integral em banco de horas (NÃO gera ABS)
   | 'folga_aniversario' // Folga aniversário (NÃO gera ABS)
+  | 'abono_feriado' // Abono feriado municipal/estadual/nacional (NÃO gera ABS)
   | 'afastamento' // Afastamento médico/licença (NÃO gera ABS)
   | 'atestado'
   | 'falta'
@@ -185,6 +186,7 @@ export interface OperatorStats {
   diasAbonoLegal: number;
   minutosAbonoLegal: number;
   diasFolgaAniversario: number;
+  diasAbonoFeriado: number;
   diasBancoHorasIntegral: number;
   diasAfastamento: number;
   minutosPausaExcedida: number;
@@ -213,6 +215,7 @@ export interface OperationSummary {
   totalDiasAbonoLegal: number;
   totalMinutosAbonoLegal: number;
   totalFolgaAniversario: number;
+  totalAbonoFeriado: number;
   totalBancoHorasIntegral: number;
   totalAfastamentos: number;
   totalMinutosPausaExcedida: number;

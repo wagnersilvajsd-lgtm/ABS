@@ -335,6 +335,9 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
       case 'folga_aniversario':
         handleSetRowQuick(slotKey, 'folga_aniversario', 0);
         break;
+      case 'abono_feriado':
+        handleSetRowQuick(slotKey, 'abono_feriado', 0);
+        break;
       case 'afastamento':
         handleSetRowQuick(slotKey, 'afastamento', 0);
         break;
@@ -466,12 +469,14 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         d.status === 'abono' ||
         d.status === 'abono_legal' ||
         d.status === 'banco_horas_integral' ||
-        d.status === 'folga_aniversario'
+        d.status === 'folga_aniversario' ||
+        d.status === 'abono_feriado'
     ).length;
     const folgas = dias.filter(
       d =>
         d.status === 'folga' ||
         d.status === 'folga_aniversario' ||
+        d.status === 'abono_feriado' ||
         d.status === 'banco_horas_integral' ||
         d.status === 'afastamento'
     ).length;
@@ -504,7 +509,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
           d.status === 'abono' ||
           d.status === 'abono_legal' ||
           d.status === 'banco_horas_integral' ||
-          d.status === 'folga_aniversario'
+          d.status === 'folga_aniversario' ||
+          d.status === 'abono_feriado'
       );
     }
     if (dayFilter === 'folgas') {
@@ -512,6 +518,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         d =>
           d.status === 'folga' ||
           d.status === 'folga_aniversario' ||
+          d.status === 'abono_feriado' ||
           d.status === 'banco_horas_integral' ||
           d.status === 'afastamento'
       );
@@ -550,6 +557,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
         return 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/40';
       case 'folga_aniversario':
         return 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/40';
+      case 'abono_feriado':
+        return 'bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300 border-sky-200 dark:border-sky-800/40';
       case 'afastamento':
         return 'bg-violet-50 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300 border-violet-200 dark:border-violet-800/40';
       case 'falta':
@@ -644,14 +653,22 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                 type="button"
                 onClick={() =>
                   onOpenPontomaisImport(
-                    effectiveSupervisor !== 'todos' ? effectiveSupervisor : operator?.supervisor
+                    effectiveSupervisor !== 'todos' ? effectiveSupervisor : undefined
                   )
                 }
-                title="Importar relatório de jornada em PDF do PontoMais para preencher faltas, atrasos, pausas e motivos"
+                title={
+                  effectiveSupervisor === 'todos'
+                    ? 'Importar PDF consolidado do PontoMais (Gestor Geral · todos os supervisores)'
+                    : `Importar relatório de jornada em PDF do PontoMais (${effectiveSupervisor})`
+                }
                 className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-teal-50/90 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileUp className="w-3.5 h-3.5" />
-                <span>Importar PDF Pontomais</span>
+                <span>
+                  {effectiveSupervisor === 'todos'
+                    ? 'PDF Pontomais (Todos Sup.)'
+                    : 'Importar PDF Pontomais'}
+                </span>
               </button>
             )}
             <span className="hidden sm:inline text-[11px] text-slate-400 font-mono">
@@ -903,7 +920,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
               <strong className="font-mono tabular-nums">
                 {operatorStats.diasAbonoLegal +
                   operatorStats.diasBancoHorasIntegral +
-                  operatorStats.diasFolgaAniversario}d
+                  operatorStats.diasFolgaAniversario +
+                  operatorStats.diasAbonoFeriado}d
               </strong>
             </div>
             <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
@@ -1056,6 +1074,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
             if (d.status === 'abono_legal') dotColor = 'bg-cyan-500';
             if (d.status === 'banco_horas_integral') dotColor = 'bg-indigo-500';
             if (d.status === 'folga_aniversario') dotColor = 'bg-emerald-500';
+            if (d.status === 'abono_feriado') dotColor = 'bg-sky-500';
             if (d.status === 'afastamento') dotColor = 'bg-violet-500';
             if (d.status === 'falta') dotColor = 'bg-rose-500';
             if (d.status === 'atestado') dotColor = 'bg-blue-500';
@@ -1072,6 +1091,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                 ? `${datePrefix} (${weekdayName}) — Banco de Horas Integral (sem ABS)`
                 : d.status === 'folga_aniversario'
                 ? `${datePrefix} (${weekdayName}) — Folga Aniversário (sem ABS)`
+                : d.status === 'abono_feriado'
+                ? `${datePrefix} (${weekdayName}) — Abono Feriado (sem ABS)`
                 : d.status === 'afastamento'
                 ? `${datePrefix} (${weekdayName}) — Afastamento (sem ABS)`
                 : `${datePrefix} (${weekdayName}) — Status: ${d.status}${d.atraso > 0 ? ` (${d.atraso} min)` : ''}`;
@@ -1350,6 +1371,8 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                         ? 'bg-indigo-50/35 dark:bg-indigo-950/20'
                         : d.status === 'folga_aniversario'
                         ? 'bg-emerald-50/35 dark:bg-emerald-950/20'
+                        : d.status === 'abono_feriado'
+                        ? 'bg-sky-50/35 dark:bg-sky-950/20'
                         : d.status === 'afastamento'
                         ? 'bg-violet-50/35 dark:bg-violet-950/20'
                         : d.status === 'falta'
@@ -1474,6 +1497,10 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                         <span className="inline-block px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 whitespace-nowrap">
                           Folga Aniversário (0 ABS)
                         </span>
+                      ) : d.status === 'abono_feriado' ? (
+                        <span className="inline-block px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/50 whitespace-nowrap">
+                          Abono Feriado (0 ABS)
+                        </span>
                       ) : d.status === 'afastamento' ? (
                         <span className="inline-block px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800/50 whitespace-nowrap">
                           Afastamento (0 ABS)
@@ -1569,6 +1596,10 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                       ) : d.status === 'folga_aniversario' ? (
                         <span className="text-emerald-600 dark:text-emerald-300 font-normal" title="Folga Aniversário não gera ABS">
                           — (aniv.)
+                        </span>
+                      ) : d.status === 'abono_feriado' ? (
+                        <span className="text-sky-600 dark:text-sky-300 font-normal" title="Abono Feriado não gera ABS">
+                          — (feriado)
                         </span>
                       ) : d.status === 'afastamento' ? (
                         <span className="text-violet-600 dark:text-violet-300 font-normal" title="Afastamento não gera ABS">
@@ -1672,6 +1703,7 @@ export const AbsOperatorView: React.FC<AbsOperatorViewProps> = ({
                         <option value="abono_legal">Abono Legal (BH)</option>
                         <option value="banco_horas_integral">BH Integral</option>
                         <option value="folga_aniversario">Folga Aniversário</option>
+                        <option value="abono_feriado">Abono Feriado</option>
                         <option value="afastamento">Afastamento</option>
                         <option value="folga">Folga (DSR)</option>
                         <option value="falta">Falta</option>

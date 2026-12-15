@@ -428,6 +428,7 @@ const STATUS_LABELS: Record<string, string> = {
   abono_legal: 'Abono Legal (BH)',
   banco_horas_integral: 'BH Integral',
   folga_aniversario: 'Folga Aniversário',
+  abono_feriado: 'Abono Feriado',
   afastamento: 'Afastamento',
   atestado: 'Atestado',
   falta: 'Falta',
@@ -878,6 +879,9 @@ export async function exportOperationExcelReport(params: {
         dayColors.push({ bg: COLORS.CYAN_SOFT, fg: COLORS.CYAN_TEXT });
       } else if (rec.status === 'folga_aniversario') {
         rowVals.push('ANIV');
+        dayColors.push({ bg: COLORS.CYAN_SOFT, fg: COLORS.CYAN_TEXT });
+      } else if (rec.status === 'abono_feriado') {
+        rowVals.push('FR');
         dayColors.push({ bg: COLORS.CYAN_SOFT, fg: COLORS.CYAN_TEXT });
       } else if (rec.status === 'afastamento') {
         rowVals.push('AFAST');

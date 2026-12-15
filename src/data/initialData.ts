@@ -313,6 +313,11 @@ export const STATUS_OPTIONS: { value: StatusType; label: string; desc: string }[
     desc: 'Folga comemorativa de aniversário (não gera ABS)'
   },
   {
+    value: 'abono_feriado',
+    label: 'Abono Feriado',
+    desc: 'Feriado municipal, estadual ou nacional sem marcação (não gera ABS)'
+  },
+  {
     value: 'afastamento',
     label: 'Afastamento',
     desc: 'Afastamento médico/licença (não gera ABS)'

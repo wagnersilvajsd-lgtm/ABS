@@ -14,7 +14,7 @@ import {
 import { calculateOperatorStats, formatPercent } from '../utils/calculations';
 import { getDayBreakExceededMinutes } from '../utils/pausas';
 import { formatPeriodSummary } from './PeriodCalendarPopover';
-import { Search, Filter, Calendar, Edit3, X, Check, Eraser, Maximize2, Minimize2 } from 'lucide-react';
+import { Search, Filter, Calendar, Edit3, X, Check, Eraser, Maximize2, Minimize2, FileUp } from 'lucide-react';
 
 interface BaseApontamentosViewProps {
   operators: Operator[];
@@ -27,6 +27,8 @@ interface BaseApontamentosViewProps {
   isWide?: boolean;
   onToggleWide?: () => void;
   contabilizarAbsPausa?: boolean;
+  activeSupervisorView?: string;
+  onOpenPontomaisImport?: (supervisor?: string) => void;
 }
 
 export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
@@ -39,7 +41,9 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
   onClearMonthAbs,
   isWide = false,
   onToggleWide,
-  contabilizarAbsPausa = false
+  contabilizarAbsPausa = false,
+  activeSupervisorView = 'gestor',
+  onOpenPontomaisImport
 }) => {
   const { year, month } = parseMonthKey(selectedMonthKey);
   const totalDays = getDaysInMonth(year, month);
@@ -180,6 +184,30 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                 <span>Zerar ABS do Mês</span>
               </button>
             )}
+
+            {onOpenPontomaisImport && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPontomaisImport(
+                    selectedSupervisor !== 'todos'
+                      ? selectedSupervisor
+                      : activeSupervisorView && activeSupervisorView !== 'gestor'
+                      ? activeSupervisorView
+                      : undefined
+                  )
+                }
+                title="Importar relatório de jornada em PDF do PontoMais"
+                className="h-9 px-3.5 flex items-center gap-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg btn-press whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>
+                  {selectedSupervisor === 'todos' && activeSupervisorView === 'gestor'
+                    ? 'PDF Pontomais (Todos Sup.)'
+                    : 'PDF Pontomais'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -234,6 +262,7 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
           <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-cyan-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">AL</span> Abono Legal BH</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-indigo-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">BH</span> BH Integral</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-emerald-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">AN</span> Aniversário</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-sky-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">FR</span> Abono Feriado</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-violet-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">AF</span> Afastamento</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-rose-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">F</span> Falta</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-5 h-5 rounded bg-blue-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">A</span> Atestado</span>
@@ -366,6 +395,7 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                       const isAbonoLegal = d.status === 'abono_legal';
                       const isBhIntegral = d.status === 'banco_horas_integral';
                       const isAniversario = d.status === 'folga_aniversario';
+                      const isAbonoFeriado = d.status === 'abono_feriado';
                       const isAfastamento = d.status === 'afastamento';
                       const isFalta = d.status === 'falta';
                       const isAtestado = d.status === 'atestado';
@@ -408,6 +438,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                               ? '(Banco de Horas Integral — sem ABS)'
                               : isAniversario
                               ? '(Folga Aniversário — sem ABS)'
+                              : isAbonoFeriado
+                              ? '(Abono Feriado — sem ABS)'
                               : isAfastamento
                               ? '(Afastamento — sem ABS)'
                               : ''
@@ -429,6 +461,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                                 ? 'bg-indigo-600 text-white'
                                 : isAniversario
                                 ? 'bg-emerald-600 text-white'
+                                : isAbonoFeriado
+                                ? 'bg-sky-600 text-white'
                                 : isAfastamento
                                 ? 'bg-violet-600 text-white'
                                 : isFalta
@@ -452,6 +486,8 @@ export const BaseApontamentosView: React.FC<BaseApontamentosViewProps> = ({
                               ? 'BH'
                               : isAniversario
                               ? 'AN'
+                              : isAbonoFeriado
+                              ? 'FR'
                               : isAfastamento
                               ? 'AF'
                               : isFalta
