@@ -56,6 +56,7 @@ import { WfmDashboardView } from './components/WfmDashboardView';
 import {
   ExportImportModal,
   FullBackupPayload,
+  SupervisorBackupPayload,
   SheetImportResult
 } from './components/ExportImportModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
@@ -1385,6 +1386,84 @@ export default function App() {
     );
   };
 
+  // Handle Supervisor Scoped JSON merge/restore
+  const handleRestoreSupervisorBackup = (payload: SupervisorBackupPayload) => {
+    const incomingOpIds = new Set(payload.operators.map(o => o.id));
+
+    setOperators(prev => {
+      const byId = new Map(prev.map(o => [o.id, o]));
+      payload.operators.forEach(op => byId.set(op.id, op));
+      const next = Array.from(byId.values());
+      saveStoredOperators(next);
+      return next;
+    });
+
+    setMonthlyDataByMonth(prev => {
+      const next = { ...prev };
+      Object.entries(payload.monthlyDataByMonth || {}).forEach(([mKey, supMonthMap]) => {
+        next[mKey] = {
+          ...(next[mKey] || {}),
+          ...supMonthMap
+        };
+      });
+      saveStoredMonthlyDataByMonth(next);
+      return next;
+    });
+
+    if (payload.operatorHistory) {
+      setOperatorHistory(prev => {
+        const next = { ...prev };
+        Object.entries(payload.operatorHistory || {}).forEach(([opId, incomingEvents]) => {
+          const existing = next[opId] || [];
+          const mergedMap = new Map(existing.map(ev => [ev.id, ev]));
+          (incomingEvents || []).forEach(ev => mergedMap.set(ev.id, ev));
+          next[opId] = Array.from(mergedMap.values()).sort(
+            (a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime()
+          );
+        });
+        saveStoredOperatorHistory(next);
+        return next;
+      });
+    }
+
+    if (payload.delayFollowUps && payload.delayFollowUps.length > 0) {
+      setDelayFollowUps(prev => {
+        const mergedMap = new Map(prev.map(rec => [rec.id, rec]));
+        payload.delayFollowUps!.forEach(rec => mergedMap.set(rec.id, rec));
+        const next = Array.from(mergedMap.values());
+        saveStoredDelayFollowUps(next);
+        return next;
+      });
+    }
+
+    if (payload.transferRequests && payload.transferRequests.length > 0) {
+      setTransferRequests(prev => {
+        const mergedMap = new Map(prev.map(t => [t.id, t]));
+        payload.transferRequests!.forEach(t => mergedMap.set(t.id, t));
+        const next = Array.from(mergedMap.values());
+        saveStoredTransfers(next);
+        return next;
+      });
+    }
+
+    if (payload.operationId && operations.some(o => o.id === payload.operationId)) {
+      setSelectedOperationId(payload.operationId);
+      saveStoredSelectedOperationId(payload.operationId);
+    }
+    if (payload.supervisorName) {
+      setActiveSupervisorView(payload.supervisorName);
+      saveStoredActiveSupervisorView(payload.supervisorName);
+    }
+    if (payload.operators.length > 0 && !incomingOpIds.has(selectedOperatorId)) {
+      setSelectedOperatorId(payload.operators[0].id);
+      saveStoredSelectedOperatorId(payload.operators[0].id);
+    }
+
+    showActionToast(
+      `Dados da equipe ${payload.supervisorName} (${payload.operators.length} colaboradores) carregados e mesclados!`
+    );
+  };
+
   // Handle exported XLSX / CSV sheet updates import
   const handleImportSheetUpdates = (updates: SheetImportResult) => {
     if (updates.operatorUpdates.length > 0) {
@@ -1427,13 +1506,17 @@ export default function App() {
             const patchByDia = new Map<number, DayRecord>();
             opUpdates[opId].forEach(rec => {
               const prevRec = normalizedExisting.dias.find(d => d.dia === rec.dia);
+              const resolvedObs =
+                rec.motivoObservacao !== undefined
+                  ? rec.motivoObservacao
+                  : prevRec?.motivoObservacao;
               patchByDia.set(rec.dia, {
                 dia: rec.dia,
                 status: rec.status,
                 atraso: rec.atraso,
                 ...(rec.abonoMin !== undefined ? { abonoMin: rec.abonoMin } : {}),
                 ...(prevRec?.pausas ? { pausas: prevRec.pausas } : {}),
-                ...(prevRec?.motivoObservacao ? { motivoObservacao: prevRec.motivoObservacao } : {})
+                ...(resolvedObs ? { motivoObservacao: resolvedObs } : {})
               });
             });
             rawMonth[opId] = {
@@ -1589,8 +1672,10 @@ export default function App() {
         allOperators={operators}
         monthlyDataByMonth={monthlyDataByMonth}
         selectedOperationId={selectedOperationId}
+        activeSupervisorView={activeSupervisorView}
         onImportData={handleImportData}
         onRestoreFullBackup={handleRestoreFullBackup}
+        onRestoreSupervisorBackup={handleRestoreSupervisorBackup}
         onImportSheetUpdates={handleImportSheetUpdates}
         selectedMonthKey={selectedMonthKey}
         selectedPeriod={selectedPeriod}

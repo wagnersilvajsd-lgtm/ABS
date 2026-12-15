@@ -211,15 +211,15 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Symmetrical Workspace Control Strip */}
       <div className="bg-slate-50/90 dark:bg-slate-950/70 border-t border-slate-200/80 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2">
           {/* Left Side: Competência + Período */}
           <div
-            className="flex items-center gap-2 flex-wrap"
+            className="flex items-center gap-1.5 shrink-0"
             title={`${totalDays} dias${month === 2 && totalDays === 29 ? ' (bissexto)' : ''} · ${saturdays.length} sáb / ${sundays.length} dom (${completeWeekendsCount} FDS)`}
           >
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
-              <CalendarDays className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf]" />
-              <span className="hidden sm:inline whitespace-nowrap">Mês:</span>
+            <div className="flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <CalendarDays className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf] shrink-0" />
+              <span className="hidden xl:inline whitespace-nowrap">Mês:</span>
             </div>
 
             <div className="flex items-center gap-1">
@@ -228,7 +228,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 disabled={!prevMonthKey}
                 onClick={() => prevMonthKey && onSelectMonthKey(prevMonthKey)}
                 title="Mês anterior"
-                className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                className="w-7 h-8 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
@@ -237,7 +237,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 value={month}
                 onChange={(e) => onSelectMonthKey(formatMonthKey(year, parseInt(e.target.value, 10)))}
                 aria-label="Selecionar mês"
-                className="h-8 px-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30 cursor-pointer"
+                className="h-8 px-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30 cursor-pointer"
               >
                 {MONTH_NAMES_PT.map((name, idx) => (
                   <option key={name} value={idx + 1}>
@@ -250,7 +250,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 value={year}
                 onChange={(e) => onSelectMonthKey(formatMonthKey(parseInt(e.target.value, 10), month))}
                 aria-label="Selecionar ano"
-                className="h-8 px-2 text-xs font-semibold font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[#006772] dark:text-[#2dd4bf] focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30 cursor-pointer"
+                className="h-8 px-1.5 text-xs font-semibold font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[#006772] dark:text-[#2dd4bf] focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30 cursor-pointer"
               >
                 {AVAILABLE_YEARS.map((y) => (
                   <option key={y} value={y}>
@@ -264,7 +264,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 disabled={!nextMonthKey}
                 onClick={() => nextMonthKey && onSelectMonthKey(nextMonthKey)}
                 title="Próximo mês"
-                className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                className="w-7 h-8 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
@@ -281,7 +281,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             {onApplyPeriod && (
-              <div className="sm:pl-2 sm:border-l border-slate-200 dark:border-slate-800">
+              <div className="md:pl-1.5 md:border-l border-slate-200 dark:border-slate-800 shrink-0">
                 <PeriodCalendarPopover
                   selectedMonthKey={selectedMonthKey}
                   selectedPeriod={selectedPeriod}
@@ -293,26 +293,26 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Right Side: Portal Home + Quick Operation Switcher + Visão + Transferências */}
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-nowrap min-w-0">
             {onGoHome && (
               <button
                 type="button"
                 onClick={onGoHome}
                 title="Voltar ao Portal de Operações"
-                className="h-8 px-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-8 px-2 flex items-center gap-1 text-xs font-semibold text-[#006772] dark:text-[#2dd4bf] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Portal</span>
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Portal</span>
               </button>
             )}
 
             {operations && operations.length > 0 && onSelectOperation && selectedOperationId ? (
-              <div className="flex items-center gap-2 h-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5">
+              <div className="flex items-center gap-1.5 h-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 shrink-0">
                 <select
                   value={selectedOperationId}
                   onChange={(e) => onSelectOperation(e.target.value)}
                   aria-label="Trocar operação ativa"
-                  className="text-xs font-semibold bg-transparent text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer max-w-[140px] truncate"
+                  className="text-xs font-semibold bg-transparent text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer max-w-[115px] xl:max-w-[140px] truncate"
                 >
                   {operations.map(op => (
                     <option key={op.id} value={op.id}>
@@ -340,8 +340,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </span>
               </div>
             ) : (
-              <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 pr-2 border-r border-slate-200 dark:border-slate-800">
-                <span className="font-medium truncate max-w-[150px]">{activeOperationName}</span>
+              <div className="hidden lg:flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 pr-2 border-r border-slate-200 dark:border-slate-800 shrink-0">
+                <span className="font-medium truncate max-w-[130px]">{activeOperationName}</span>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                 <span
                   className={`font-mono font-bold tabular-nums ${
@@ -356,16 +356,16 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
 
             {onChangeSupervisorView && (
-              <div className="flex items-center gap-1.5 h-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5">
+              <div className="flex items-center gap-1 h-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 min-w-0">
                 <UserCheck className="w-3.5 h-3.5 text-[#006772] dark:text-[#2dd4bf] shrink-0" />
-                <span className="text-xs text-slate-500 dark:text-slate-400 hidden sm:inline">
+                <span className="text-xs text-slate-500 dark:text-slate-400 hidden xl:inline shrink-0">
                   Visão:
                 </span>
                 <select
                   value={activeSupervisorView}
                   onChange={(e) => onChangeSupervisorView(e.target.value)}
                   aria-label="Selecionar visão de supervisor"
-                  className="text-xs font-semibold bg-transparent text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer max-w-[165px] truncate"
+                  className="text-xs font-semibold bg-transparent text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer max-w-[130px] xl:max-w-[165px] truncate"
                 >
                   <option value="gestor">Gestor Geral WFM</option>
                   {supervisorsList.map(sup => (
@@ -386,14 +386,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? `${pendingTransfersCount} transferência(s) pendente(s) para análise`
                     : 'Caixa de transferências entre supervisores'
                 }
-                className={`h-8 px-3 flex items-center gap-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`h-8 px-2.5 flex items-center gap-1 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   pendingTransfersCount > 0
                     ? 'bg-[#d89627] text-white border-[#b87b18]'
                     : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                <BellRing className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Transferências</span>
+                <BellRing className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Transferências</span>
                 <span className="font-mono tabular-nums font-bold">
                   ({pendingTransfersCount})
                 </span>

@@ -1,6 +1,14 @@
 import ExcelJS from 'exceljs';
-import { Operation, Operator, OperatorMonthlyData } from '../types/abs';
 import {
+  DelayFollowUpRecord,
+  Operation,
+  Operator,
+  OperatorHistoryEvent,
+  OperatorMonthlyData,
+  TransferRequest
+} from '../types/abs';
+import {
+  calculateDayAbs,
   calculateOperationSummary,
   calculateOperatorStats,
   formatMinutesToHours,
@@ -13,7 +21,7 @@ import {
   getSlotKey,
   parseMonthKey
 } from './calendar';
-import { computeOperatorBreakSummary } from './pausas';
+import { computeOperatorBreakSummary, getDayBreakExceededMinutes } from './pausas';
 
 export interface ExcelExportStyleConfig {
   presetId: string;
@@ -399,8 +407,53 @@ async function downloadWorkbook(wb: ExcelJS.Workbook, filename: string): Promise
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const MEASURE_LABELS: Record<string, string> = {
+  feedback: 'Feedback',
+  advertencia_verbal: 'Advertência Verbal',
+  advertencia_escrita: 'Advertência Escrita',
+  suspensao: 'Suspensão',
+  acompanhamento: 'Acompanhamento'
+};
+
+const JUSTIFICATION_LABELS: Record<string, string> = {
+  em_analise: 'Em Análise',
+  justificado: 'Justificado',
+  injustificado: 'Injustificado'
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  'dia ok': 'Dia OK',
+  'dia ok/atraso': 'Dia OK / Atraso',
+  abono: 'Declaração (ABS)',
+  abono_legal: 'Abono Legal (BH)',
+  banco_horas_integral: 'BH Integral',
+  folga_aniversario: 'Folga Aniversário',
+  afastamento: 'Afastamento',
+  atestado: 'Atestado',
+  falta: 'Falta',
+  folga: 'Folga (DSR)',
+  'suspensão': 'Suspensão'
+};
+
+function formatDateTimePt(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleString('pt-BR');
+}
+
+function formatBreakCellText(
+  entry?: { status: string; inicioReal?: string; fimReal?: string; duracaoMin?: number }
+): string {
+  if (!entry || entry.status === 'pendente') return 'Pendente';
+  const label = entry.status === 'excedida' ? 'Excedida' : 'Realizada';
+  const windowStr = entry.inicioReal ? ` ${entry.inicioReal}-${entry.fimReal || '?'}` : '';
+  const durStr = entry.duracaoMin !== undefined ? ` (${entry.duracaoMin}m)` : '';
+  return `${label}${windowStr}${durStr}`;
+}
+
 /**
- * Exports a richly styled, color-coded, filterable Excel (.xlsx) workbook for a single operation.
+ * Exports a richly styled, color-coded, filterable Excel (.xlsx) workbook for an operation or specific supervisor.
  */
 export async function exportOperationExcelReport(params: {
   operation: Operation;
@@ -410,16 +463,31 @@ export async function exportOperationExcelReport(params: {
   periodSummaryLabel?: string;
   periodSlots?: PeriodDaySlot[];
   styleConfig?: ExcelExportStyleConfig;
+  supervisorFilter?: string;
+  operatorHistory?: Record<string, OperatorHistoryEvent[]>;
+  delayFollowUps?: DelayFollowUpRecord[];
+  transferRequests?: TransferRequest[];
 }): Promise<void> {
   const {
     operation,
-    operators,
+    operators: allOpOperators,
     monthlyData,
     selectedMonthKey,
     periodSummaryLabel,
     periodSlots,
-    styleConfig
+    styleConfig,
+    supervisorFilter,
+    operatorHistory = {},
+    delayFollowUps = [],
+    transferRequests = []
   } = params;
+  const activeSupervisorName =
+    supervisorFilter && supervisorFilter !== 'todos' ? supervisorFilter.trim() : undefined;
+  const operators = activeSupervisorName
+    ? allOpOperators.filter(
+        (op) => op.supervisor.toLowerCase().trim() === activeSupervisorName.toLowerCase()
+      )
+    : allOpOperators;
   const theme = resolveExcelTheme(styleConfig);
   const monthLabel = formatMonthLabel(selectedMonthKey);
   const { year, month } = parseMonthKey(selectedMonthKey);
@@ -445,10 +513,15 @@ export async function exportOperationExcelReport(params: {
         });
   const isCrossMonthSlots = new Set(activeSlots.map((s) => s.monthKey)).size > 1;
   const countPauseAbs = Boolean(operation.contabilizarAbsPausa);
-  const supervisors = getOperationSupervisors(operation, operators);
+  const supervisors = activeSupervisorName
+    ? [activeSupervisorName]
+    : getOperationSupervisors(operation, operators);
   const summary = calculateOperationSummary(operators, monthlyData, supervisors, countPauseAbs);
   const metaLimit = getOperationMetaForMonth(operation, selectedMonthKey);
   const generatedStr = new Date().toLocaleString('pt-BR');
+  const scopeTitleSuffix = activeSupervisorName
+    ? ` — SUP: ${activeSupervisorName.toUpperCase()}`
+    : '';
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'JSD Telecom · WFM ABS';
@@ -463,8 +536,8 @@ export async function exportOperationExcelReport(params: {
   applyBanner(
     wsResumo,
     6,
-    `JSD TELECOM · RELATÓRIO GERENCIAL WFM — ${operation.nome.toUpperCase()}`,
-    `Cliente: ${operation.cliente}   |   Competência: ${monthLabel} (${periodSummaryLabel || 'Mês Integral'})   |   Meta ABS ≤ ${(metaLimit * 100).toFixed(1)}%   |   ABS na pausa: ${countPauseAbs ? 'Sim' : 'Não'}   |   Gerado em: ${generatedStr}`,
+    `JSD TELECOM · RELATÓRIO GERENCIAL WFM — ${operation.nome.toUpperCase()}${scopeTitleSuffix}`,
+    `Cliente: ${operation.cliente}   |   Escopo: ${activeSupervisorName || 'Operação Completa'}   |   Competência: ${monthLabel} (${periodSummaryLabel || 'Mês Integral'})   |   Meta ABS ≤ ${(metaLimit * 100).toFixed(1)}%   |   ABS na pausa: ${countPauseAbs ? 'Sim' : 'Não'}   |   Gerado em: ${generatedStr}`,
     theme
   );
 
@@ -954,7 +1027,481 @@ export async function exportOperationExcelReport(params: {
     wsPausas.getColumn(idx + 1).width = w;
   });
 
-  const filename = `RELATORIO_WFM_${sanitizeFilePart(operation.nome)}_${selectedMonthKey}.xlsx`;
+  // =========================================================================
+  // ABA 6: APONTAMENTOS DETALHADOS (Todos os dias, motivos/obs e pausas do dia)
+  // =========================================================================
+  const wsApont = wb.addWorksheet('Apontamentos Detalhados', {
+    properties: { tabColor: { argb: 'FF0F766E' } }
+  });
+  const apontHeaders = [
+    'OPERADOR',
+    'SUPERVISOR',
+    'DATA',
+    'DIA',
+    'STATUS',
+    'ATRASO (MIN)',
+    'DECL. / BH (MIN)',
+    'DESCANSO 1 (10m)',
+    'LANCHE (20m)',
+    'DESCANSO 2 (10m)',
+    'PAUSA EXCED. (MIN)',
+    'AJUSTE (MOTIVO / OBS.)',
+    'ABS DIÁRIO (%)',
+    'ALTERADO?'
+  ];
+  applyBanner(
+    wsApont,
+    apontHeaders.length,
+    `APONTAMENTOS DIÁRIOS DETALHADOS · ${operation.nome.toUpperCase()}${scopeTitleSuffix}`,
+    `Competência: ${periodSummaryLabel || monthLabel}   |   Filtre a coluna "ALTERADO?" para ver apenas lançamentos/ajustes modificados, atrasos, faltas ou observações.`,
+    theme
+  );
+
+  const apontHeaderRowNum = 4;
+  const apontHeaderRow = wsApont.getRow(apontHeaderRowNum);
+  apontHeaderRow.values = apontHeaders;
+  styleTableHeaderRow(apontHeaderRow, apontHeaders.length, theme);
+
+  let apontCursor = apontHeaderRowNum;
+  sortedOperators.forEach((op) => {
+    const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
+    const recordMap = new Map(
+      data.dias.map((item) => [getSlotKey(item.sourceMonthKey || selectedMonthKey, item.dia), item])
+    );
+
+    activeSlots.forEach((slot) => {
+      const rec = recordMap.get(slot.key);
+      const status = rec?.status || 'dia ok';
+      const atraso = status === 'dia ok/atraso' ? Math.max(0, Number(rec?.atraso) || 0) : 0;
+      const abonoMin =
+        status === 'abono' || status === 'abono_legal'
+          ? Math.max(0, Number(rec?.abonoMin) || 0)
+          : 0;
+      const extraPausa = rec ? getDayBreakExceededMinutes(rec) : 0;
+      const dailyAbs = calculateDayAbs(
+        status,
+        atraso,
+        op.jornadaMin,
+        abonoMin,
+        extraPausa,
+        countPauseAbs
+      );
+      const motivo = (rec?.motivoObservacao || '').trim();
+      const hasAnyBreakLogged = Boolean(
+        (rec?.pausas?.descanso1 && rec.pausas.descanso1.status !== 'pendente') ||
+          (rec?.pausas?.lanche && rec.pausas.lanche.status !== 'pendente') ||
+          (rec?.pausas?.descanso2 && rec.pausas.descanso2.status !== 'pendente')
+      );
+      const isModified =
+        status !== 'dia ok' ||
+        atraso > 0 ||
+        abonoMin > 0 ||
+        extraPausa > 0 ||
+        motivo.length > 0 ||
+        hasAnyBreakLogged;
+
+      apontCursor++;
+      const r = wsApont.getRow(apontCursor);
+      r.height = 19;
+      r.values = [
+        op.nome,
+        op.supervisor,
+        slot.fullLabel,
+        isCrossMonthSlots ? slot.shortLabel : `D${String(slot.dia).padStart(2, '0')}`,
+        STATUS_LABELS[status] || status,
+        atraso,
+        abonoMin,
+        formatBreakCellText(rec?.pausas?.descanso1),
+        formatBreakCellText(rec?.pausas?.lanche),
+        formatBreakCellText(rec?.pausas?.descanso2),
+        extraPausa,
+        motivo || '—',
+        dailyAbs === null ? '—' : dailyAbs,
+        isModified ? 'Sim' : 'Padrão'
+      ];
+
+      const zebraBg = getRowBg(apontCursor - apontHeaderRowNum - 1, (dailyAbs || 0) > metaLimit, theme);
+      for (let c = 1; c <= apontHeaders.length; c++) {
+        const cell = r.getCell(c);
+        cell.border = THIN_BORDER;
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+        cell.font = {
+          name: 'Calibri',
+          size: 9.5,
+          bold: c === 1 || (c === 14 && isModified),
+          color: { argb: c === 14 && isModified ? COLORS.TEAL_DARK : COLORS.TEXT_DARK }
+        };
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal:
+            c <= 2 || c === 12
+              ? 'left'
+              : c === 6 || c === 7 || c === 11 || c === 13
+              ? 'right'
+              : 'center'
+        };
+        if (c === 6 || c === 7 || c === 11) cell.numFmt = '#,##0';
+      }
+      if (dailyAbs !== null) {
+        styleAbsBadge(r.getCell(13), dailyAbs, metaLimit, false, theme);
+      }
+    });
+  });
+
+  if (apontCursor > apontHeaderRowNum) {
+    wsApont.autoFilter = {
+      from: { row: apontHeaderRowNum, column: 1 },
+      to: { row: apontCursor, column: apontHeaders.length }
+    };
+  }
+  wsApont.views = [{ state: 'frozen', ySplit: apontHeaderRowNum, xSplit: 1, showGridLines: true }];
+  [28, 22, 12, 8, 19, 12, 14, 20, 20, 20, 14, 34, 13, 11].forEach((w, idx) => {
+    wsApont.getColumn(idx + 1).width = w;
+  });
+
+  // =========================================================================
+  // ABA 7: MEDIDAS E HISTÓRICO (Feedbacks, Advertências, Suspensões, Horários, Transf.)
+  // =========================================================================
+  const opById = new Map<string, Operator>(allOpOperators.map((o) => [o.id, o]));
+  const scopedOpIds = new Set(operators.map((o) => o.id));
+
+  const historyRows: Array<{
+    opName: string;
+    supervisor: string;
+    event: OperatorHistoryEvent;
+  }> = [];
+  Object.entries(operatorHistory).forEach(([opId, events]) => {
+    const matchedOp = opById.get(opId);
+    const inScope =
+      scopedOpIds.has(opId) ||
+      (activeSupervisorName &&
+        matchedOp &&
+        matchedOp.supervisor.toLowerCase().trim() === activeSupervisorName.toLowerCase());
+    if (!inScope && !activeSupervisorName) {
+      // Only include events belonging to operators in the active operation
+      if (!matchedOp) return;
+    } else if (!inScope) {
+      return;
+    }
+    if (!Array.isArray(events)) return;
+    events.forEach((ev) => {
+      historyRows.push({
+        opName: matchedOp?.nome || ev.operatorId,
+        supervisor: matchedOp?.supervisor || activeSupervisorName || '—',
+        event: ev
+      });
+    });
+  });
+  historyRows.sort(
+    (a, b) => new Date(b.event.dateTime).getTime() - new Date(a.event.dateTime).getTime()
+  );
+
+  const wsMedidas = wb.addWorksheet('Medidas e Histórico', {
+    properties: { tabColor: { argb: 'FF9F1239' } }
+  });
+  const medidasHeaders = [
+    'DATA / HORA',
+    'OPERADOR',
+    'SUPERVISOR',
+    'CATEGORIA',
+    'MEDIDA / TIPO',
+    'MOTIVO',
+    'DESCRIÇÃO / DETALHES',
+    'DIAS SUSP.',
+    'APLICADO POR',
+    'ANEXOS'
+  ];
+  applyBanner(
+    wsMedidas,
+    medidasHeaders.length,
+    `MEDIDAS APLICADAS & HISTÓRICO DE ALTERAÇÕES · ${operation.nome.toUpperCase()}${scopeTitleSuffix}`,
+    `Total de registros encontrados: ${historyRows.length}   |   Inclui feedbacks, advertências, suspensões, mudanças de horário e transferências.`,
+    theme
+  );
+
+  const medHeaderRowNum = 4;
+  const medHeaderRow = wsMedidas.getRow(medHeaderRowNum);
+  medHeaderRow.values = medidasHeaders;
+  styleTableHeaderRow(medHeaderRow, medidasHeaders.length, theme);
+
+  let medCursor = medHeaderRowNum;
+  historyRows.forEach(({ opName, supervisor, event }, idx) => {
+    medCursor++;
+    const categoryLabel =
+      event.category === 'pedagogico'
+        ? 'Medida Disciplinar / Feedback'
+        : event.category === 'horario'
+        ? 'Alteração de Horário'
+        : 'Transferência';
+    const typeLabel =
+      event.category === 'pedagogico'
+        ? MEASURE_LABELS[event.measureType || 'feedback'] || event.measureType || 'Medida'
+        : event.category === 'horario'
+        ? `${event.fromSchedule || '—'} → ${event.toSchedule || '—'}`
+        : `${event.fromSupervisor || '—'} → ${event.toSupervisor || '—'} (${event.transferStatus || 'aceita'})`;
+    const attachText =
+      event.attachments && event.attachments.length > 0
+        ? `${event.attachments.length} arq.: ${event.attachments.map((a) => a.name).join(', ')}`
+        : '—';
+
+    const r = wsMedidas.getRow(medCursor);
+    r.height = 20;
+    r.values = [
+      formatDateTimePt(event.dateTime),
+      opName,
+      supervisor,
+      categoryLabel,
+      typeLabel,
+      event.reason || '—',
+      event.description || '—',
+      event.suspensionDays || 0,
+      event.appliedBy || '—',
+      attachText
+    ];
+
+    const zebraBg = getRowBg(idx, event.measureType === 'suspensao' || event.measureType === 'advertencia_escrita', theme);
+    for (let c = 1; c <= medidasHeaders.length; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: c === 2 || c === 5,
+        color: { argb: COLORS.TEXT_DARK }
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 1 || c === 8 ? 'center' : 'left',
+        wrapText: c === 6 || c === 7 || c === 10
+      };
+      if (c === 8) cell.numFmt = '#,##0';
+    }
+  });
+
+  if (historyRows.length === 0) {
+    medCursor++;
+    const emptyR = wsMedidas.getRow(medCursor);
+    emptyR.values = ['—', 'Nenhuma medida aplicada ou alteração registrada para este filtro', '', '', '', '', '', 0, '', '—'];
+    emptyR.height = 20;
+    for (let c = 1; c <= medidasHeaders.length; c++) emptyR.getCell(c).border = THIN_BORDER;
+  }
+
+  if (historyRows.length > 0) {
+    wsMedidas.autoFilter = {
+      from: { row: medHeaderRowNum, column: 1 },
+      to: { row: medCursor, column: medidasHeaders.length }
+    };
+  }
+  wsMedidas.views = [{ state: 'frozen', ySplit: medHeaderRowNum, showGridLines: true }];
+  [19, 28, 22, 24, 24, 26, 40, 11, 22, 28].forEach((w, idx) => {
+    wsMedidas.getColumn(idx + 1).width = w;
+  });
+
+  // =========================================================================
+  // ABA 8: ACOMPANHAMENTO DE ATRASOS (Justificativas, Feedbacks e Anexos)
+  // =========================================================================
+  const scopedFollowUps = delayFollowUps
+    .filter((rec) => {
+      if (rec.operacaoId !== operation.id) return false;
+      if (!activeSupervisorName) return true;
+      return (
+        scopedOpIds.has(rec.operatorId) ||
+        rec.supervisor.toLowerCase().trim() === activeSupervisorName.toLowerCase()
+      );
+    })
+    .sort((a, b) => b.occurrenceDate.localeCompare(a.occurrenceDate));
+
+  const wsFollow = wb.addWorksheet('Acomp. Atrasos', {
+    properties: { tabColor: { argb: 'FFD97706' } }
+  });
+  const followHeaders = [
+    'DATA OCORRÊNCIA',
+    'COMPETÊNCIA',
+    'OPERADOR',
+    'SUPERVISOR',
+    'ATRASO (MIN)',
+    'MOTIVO DO ATRASO',
+    'JUSTIFICATIVA',
+    'MEDIDA APLICADA',
+    'DIAS SUSP.',
+    'RESUMO DO FEEDBACK',
+    'OBSERVAÇÕES DO SUPERVISOR',
+    'ANEXOS',
+    'ATUALIZADO EM'
+  ];
+  applyBanner(
+    wsFollow,
+    followHeaders.length,
+    `ACOMPANHAMENTO DE ATRASOS & FEEDBACKS · ${operation.nome.toUpperCase()}${scopeTitleSuffix}`,
+    `Registros encontrados: ${scopedFollowUps.length}   |   Inclui justificativas, medidas aplicadas, feedbacks e documentos anexados.`,
+    theme
+  );
+
+  const followHeaderRowNum = 4;
+  const followHeaderRow = wsFollow.getRow(followHeaderRowNum);
+  followHeaderRow.values = followHeaders;
+  styleTableHeaderRow(followHeaderRow, followHeaders.length, theme);
+
+  let followCursor = followHeaderRowNum;
+  scopedFollowUps.forEach((rec, idx) => {
+    followCursor++;
+    const attachText =
+      rec.attachments && rec.attachments.length > 0
+        ? `${rec.attachments.length} arq.: ${rec.attachments.map((a) => a.name).join(', ')}`
+        : '—';
+    const r = wsFollow.getRow(followCursor);
+    r.height = 20;
+    r.values = [
+      rec.occurrenceDate,
+      rec.monthKey,
+      rec.operatorName,
+      rec.supervisor,
+      rec.delayMinutes,
+      rec.delayReason || '—',
+      JUSTIFICATION_LABELS[rec.justificationStatus] || rec.justificationStatus,
+      MEASURE_LABELS[rec.actionType] || rec.actionType,
+      rec.suspensionDays || 0,
+      rec.feedbackSummary || '—',
+      rec.supervisorNotes || '—',
+      attachText,
+      formatDateTimePt(rec.updatedAt)
+    ];
+
+    const zebraBg = getRowBg(idx, rec.justificationStatus === 'injustificado', theme);
+    for (let c = 1; c <= followHeaders.length; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: c === 3 || c === 8,
+        color: { argb: COLORS.TEXT_DARK }
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 1 || c === 2 || c === 7 || c === 9 ? 'center' : c === 5 ? 'right' : 'left',
+        wrapText: c === 6 || c === 10 || c === 11 || c === 12
+      };
+      if (c === 5 || c === 9) cell.numFmt = '#,##0';
+    }
+  });
+
+  if (scopedFollowUps.length === 0) {
+    followCursor++;
+    const emptyR = wsFollow.getRow(followCursor);
+    emptyR.values = ['—', selectedMonthKey, 'Nenhum acompanhamento de atraso registrado para este filtro', '', 0, '', '', '', 0, '', '', '—', '—'];
+    emptyR.height = 20;
+    for (let c = 1; c <= followHeaders.length; c++) emptyR.getCell(c).border = THIN_BORDER;
+  }
+
+  if (scopedFollowUps.length > 0) {
+    wsFollow.autoFilter = {
+      from: { row: followHeaderRowNum, column: 1 },
+      to: { row: followCursor, column: followHeaders.length }
+    };
+  }
+  wsFollow.views = [{ state: 'frozen', ySplit: followHeaderRowNum, showGridLines: true }];
+  [15, 13, 28, 22, 13, 26, 16, 20, 11, 30, 32, 26, 19].forEach((w, idx) => {
+    wsFollow.getColumn(idx + 1).width = w;
+  });
+
+  // =========================================================================
+  // ABA 9: TRANSFERÊNCIAS ENTRE SUPERVISORES
+  // =========================================================================
+  const scopedTransfers = transferRequests
+    .filter((t) => {
+      if (t.operacaoId !== operation.id) return false;
+      if (!activeSupervisorName) return true;
+      const supLower = activeSupervisorName.toLowerCase();
+      return (
+        scopedOpIds.has(t.operatorId) ||
+        t.fromSupervisor.toLowerCase().trim() === supLower ||
+        t.toSupervisor.toLowerCase().trim() === supLower
+      );
+    })
+    .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+
+  const wsTransf = wb.addWorksheet('Transferências', {
+    properties: { tabColor: { argb: 'FF475569' } }
+  });
+  const transfHeaders = [
+    'DATA SOLICITAÇÃO',
+    'OPERADOR',
+    'DE (SUPERVISOR)',
+    'PARA (SUPERVISOR)',
+    'HORÁRIO ANTERIOR',
+    'NOVO HORÁRIO',
+    'MOTIVO',
+    'STATUS',
+    'SOLICITADO POR',
+    'OBSERVAÇÃO RESPOSTA'
+  ];
+  applyBanner(
+    wsTransf,
+    transfHeaders.length,
+    `HISTÓRICO DE TRANSFERÊNCIAS · ${operation.nome.toUpperCase()}${scopeTitleSuffix}`,
+    `Total de transferências: ${scopedTransfers.length}`,
+    theme
+  );
+
+  const transfHeaderRowNum = 4;
+  const transfHeaderRow = wsTransf.getRow(transfHeaderRowNum);
+  transfHeaderRow.values = transfHeaders;
+  styleTableHeaderRow(transfHeaderRow, transfHeaders.length, theme);
+
+  let transfCursor = transfHeaderRowNum;
+  scopedTransfers.forEach((t, idx) => {
+    transfCursor++;
+    const r = wsTransf.getRow(transfCursor);
+    r.height = 20;
+    r.values = [
+      formatDateTimePt(t.requestedAt),
+      t.operatorName,
+      t.fromSupervisor,
+      t.toSupervisor,
+      `${t.fromEntrada} - ${t.fromSaida}`,
+      `${t.toEntrada} - ${t.toSaida}`,
+      t.reason || '—',
+      t.status.toUpperCase(),
+      t.requestedBy || '—',
+      t.responseNote || '—'
+    ];
+    const zebraBg = getRowBg(idx, false, theme);
+    for (let c = 1; c <= transfHeaders.length; c++) {
+      const cell = r.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+      cell.font = { name: 'Calibri', size: 10, bold: c === 2 || c === 8, color: { argb: COLORS.TEXT_DARK } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 1 || c === 5 || c === 6 || c === 8 ? 'center' : 'left'
+      };
+    }
+  });
+
+  if (scopedTransfers.length === 0) {
+    transfCursor++;
+    const emptyR = wsTransf.getRow(transfCursor);
+    emptyR.values = ['—', 'Nenhuma transferência registrada para este filtro', '', '', '', '', '', '—', '', '—'];
+    emptyR.height = 20;
+    for (let c = 1; c <= transfHeaders.length; c++) emptyR.getCell(c).border = THIN_BORDER;
+  }
+
+  if (scopedTransfers.length > 0) {
+    wsTransf.autoFilter = {
+      from: { row: transfHeaderRowNum, column: 1 },
+      to: { row: transfCursor, column: transfHeaders.length }
+    };
+  }
+  wsTransf.views = [{ state: 'frozen', ySplit: transfHeaderRowNum, showGridLines: true }];
+  [19, 28, 22, 22, 17, 17, 28, 12, 22, 26].forEach((w, idx) => {
+    wsTransf.getColumn(idx + 1).width = w;
+  });
+
+  const supPart = activeSupervisorName ? `_SUP_${sanitizeFilePart(activeSupervisorName)}` : '';
+  const filename = `RELATORIO_WFM_${sanitizeFilePart(operation.nome)}${supPart}_${selectedMonthKey}.xlsx`;
   await downloadWorkbook(wb, filename);
 }
 

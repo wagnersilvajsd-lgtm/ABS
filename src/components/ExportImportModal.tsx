@@ -36,7 +36,9 @@ import {
   CheckCircle2,
   AlertCircle,
   FileJson,
-  RefreshCw
+  RefreshCw,
+  UserCheck,
+  ClipboardList
 } from 'lucide-react';
 
 export interface FullBackupPayload {
@@ -46,6 +48,22 @@ export interface FullBackupPayload {
   selectedOperationId?: string;
   selectedMonthKey?: string;
   operations: Operation[];
+  operators: Operator[];
+  monthlyDataByMonth: Record<string, Record<string, OperatorMonthlyData>>;
+  operatorHistory?: Record<string, OperatorHistoryEvent[]>;
+  transferRequests?: TransferRequest[];
+  delayFollowUps?: DelayFollowUpRecord[];
+}
+
+export interface SupervisorBackupPayload {
+  kind: 'supervisor-v2';
+  version: 2;
+  app?: string;
+  exportedAt: string;
+  operationId: string;
+  operationName: string;
+  supervisorName: string;
+  selectedMonthKey?: string;
   operators: Operator[];
   monthlyDataByMonth: Record<string, Record<string, OperatorMonthlyData>>;
   operatorHistory?: Record<string, OperatorHistoryEvent[]>;
@@ -82,6 +100,19 @@ type ParsedBackupPreview =
       payload: FullBackupPayload;
     }
   | {
+      kind: 'supervisor-v2';
+      fileName: string;
+      exportedAt?: string;
+      supervisorName: string;
+      operationName: string;
+      operatorsCount: number;
+      monthsCount: number;
+      historyEventsCount: number;
+      transfersCount: number;
+      delayFollowUpsCount: number;
+      payload: SupervisorBackupPayload;
+    }
+  | {
       kind: 'legacy-v1';
       fileName: string;
       exportedAt?: string;
@@ -115,6 +146,7 @@ interface ExportImportModalProps {
   allOperators?: Operator[];
   monthlyDataByMonth?: Record<string, Record<string, OperatorMonthlyData>>;
   selectedOperationId?: string;
+  activeSupervisorView?: string;
   onImportData?: (
     operators: Operator[],
     monthlyData: Record<string, OperatorMonthlyData>,
@@ -122,6 +154,7 @@ interface ExportImportModalProps {
     transferRequests?: TransferRequest[]
   ) => void;
   onRestoreFullBackup?: (payload: FullBackupPayload) => void;
+  onRestoreSupervisorBackup?: (payload: SupervisorBackupPayload) => void;
   onImportSheetUpdates?: (updates: SheetImportResult) => void;
   selectedMonthKey: string;
   selectedPeriod?: PeriodFilterSelection | null;
@@ -265,8 +298,10 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
   allOperators,
   monthlyDataByMonth,
   selectedOperationId,
+  activeSupervisorView = 'gestor',
   onImportData,
   onRestoreFullBackup,
+  onRestoreSupervisorBackup,
   onImportSheetUpdates,
   selectedMonthKey,
   selectedPeriod = null,
@@ -285,7 +320,25 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     [selectedPeriod, selectedMonthKey]
   );
 
+  const availableSupervisors = useMemo(() => {
+    const set = new Set<string>(operation?.supervisores || []);
+    operators.forEach(op => {
+      if (op.supervisor) set.add(op.supervisor);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [operation, operators]);
+
+  const supervisorCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    operators.forEach(op => {
+      const key = op.supervisor.toLowerCase().trim();
+      map[key] = (map[key] || 0) + 1;
+    });
+    return map;
+  }, [operators]);
+
   const [activeModalTab, setActiveModalTab] = useState<'export' | 'import'>(initialTab);
+  const [selectedExportSupervisor, setSelectedExportSupervisor] = useState<string>('todos');
   const [copiedType, setCopiedType] = useState<string | null>(null);
   const [excelStyle, setExcelStyle] = useState<ExcelExportStyleConfig>(() => loadExcelStyleConfig());
   const [showStylePicker, setShowStylePicker] = useState(false);
@@ -303,13 +356,57 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
       setActiveModalTab(initialTab);
       setParsedPreview(null);
       setImportError(null);
+      if (activeSupervisorView && activeSupervisorView !== 'gestor') {
+        const matched = availableSupervisors.find(
+          s => s.toLowerCase().trim() === activeSupervisorView.toLowerCase().trim()
+        );
+        setSelectedExportSupervisor(matched || 'todos');
+      } else {
+        setSelectedExportSupervisor('todos');
+      }
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, activeSupervisorView, availableSupervisors]);
 
   const handleExcelStyleChange = (next: ExcelExportStyleConfig) => {
     setExcelStyle(next);
     saveExcelStyleConfig(next);
   };
+
+  const exportOperators = useMemo(() => {
+    if (selectedExportSupervisor === 'todos') return operators;
+    const supLower = selectedExportSupervisor.toLowerCase().trim();
+    return operators.filter(op => op.supervisor.toLowerCase().trim() === supLower);
+  }, [operators, selectedExportSupervisor]);
+
+  const scopedCounts = useMemo(() => {
+    const opIds = new Set(exportOperators.map(o => o.id));
+    const supLower = selectedExportSupervisor.toLowerCase().trim();
+    const isAll = selectedExportSupervisor === 'todos';
+
+    let historyCount = 0;
+    Object.entries(operatorHistory || {}).forEach(([opId, evs]) => {
+      if (!opIds.has(opId)) return;
+      if (Array.isArray(evs)) historyCount += evs.length;
+    });
+
+    const followUpsCount = (delayFollowUps || []).filter(rec => {
+      if (operation && rec.operacaoId !== operation.id) return false;
+      if (isAll) return true;
+      return opIds.has(rec.operatorId) || rec.supervisor.toLowerCase().trim() === supLower;
+    }).length;
+
+    const transfersCount = (transferRequests || []).filter(t => {
+      if (operation && t.operacaoId !== operation.id) return false;
+      if (isAll) return true;
+      return (
+        opIds.has(t.operatorId) ||
+        t.fromSupervisor.toLowerCase().trim() === supLower ||
+        t.toSupervisor.toLowerCase().trim() === supLower
+      );
+    }).length;
+
+    return { historyCount, followUpsCount, transfersCount };
+  }, [exportOperators, selectedExportSupervisor, operatorHistory, delayFollowUps, transferRequests, operation]);
 
   if (!isOpen) return null;
 
@@ -321,6 +418,16 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     monthlyDataByMonth && Object.keys(monthlyDataByMonth).length > 0
       ? monthlyDataByMonth
       : { [selectedMonthKey]: monthlyData };
+
+  const supSlug =
+    selectedExportSupervisor !== 'todos'
+      ? `_SUP_${selectedExportSupervisor
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-zA-Z0-9]+/g, '_')
+          .replace(/^_|_$/g, '')
+          .toUpperCase()}`
+      : '';
 
   // Generate CSV for Tab 1: OPERADORES
   const generateOperadoresCsv = () => {
@@ -334,7 +441,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
       'MIN. ESCALADOS',
       'ABS MENSAL'
     ];
-    const rows = operators.map(op => {
+    const rows = exportOperators.map(op => {
       const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
       const stats = calculateOperatorStats(data.dias, op.jornadaMin, Boolean(operation?.contabilizarAbsPausa));
       return [
@@ -351,16 +458,17 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     return [headers.join(';'), ...rows].join('\n');
   };
 
-  // Generate CSV for Tab 3: BASE_APONTAMENTOS
+  // Generate CSV for Tab 3: BASE_APONTAMENTOS (+ Ajuste / Motivo / Observação)
   const generateBaseApontamentosCsv = () => {
-    const headers = ['OPERADOR', 'MINUTOS_PERDIDOS', 'MINUTOS_ESCALADOS', 'MINUTOS_ABONADOS'];
+    const headers = ['OPERADOR', 'SUPERVISOR', 'MINUTOS_PERDIDOS', 'MINUTOS_ESCALADOS', 'MINUTOS_ABONADOS'];
     displayedSlots.forEach(slot => {
       const colPrefix = isCrossMonth ? slot.shortLabel : `D${slot.dia}`;
       headers.push(`${colPrefix}_STATUS`);
       headers.push(`${colPrefix}_ATRASO_OU_ABONO`);
+      headers.push(`${colPrefix}_MOTIVO_OBS`);
     });
 
-    const rows = operators.map(op => {
+    const rows = exportOperators.map(op => {
       const opData = monthlyData[op.id] || { operatorId: op.id, dias: [] };
       const stats = calculateOperatorStats(opData.dias, op.jornadaMin, Boolean(operation?.contabilizarAbsPausa));
       const recordMap = new Map(
@@ -368,6 +476,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
       );
       const rowVals: (string | number)[] = [
         `"${op.nome}"`,
+        `"${op.supervisor}"`,
         stats.minutosPerdidos,
         stats.minutosEscalados,
         stats.minutosAbonados
@@ -382,11 +491,136 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
               : record.atraso
             : 0
         );
+        const safeObs = (record?.motivoObservacao || '').replace(/"/g, '""');
+        rowVals.push(`"${safeObs}"`);
       });
       return rowVals.join(';');
     });
 
     return [headers.join(';'), ...rows].join('\n');
+  };
+
+  // Generate CSV for Medidas Aplicadas, Acompanhamentos & Alterações
+  const generateMedidasAlteracoesCsv = () => {
+    const headers = [
+      'ORIGEM',
+      'DATA',
+      'OPERADOR',
+      'SUPERVISOR',
+      'TIPO / MEDIDA APLICADA',
+      'MOTIVO / SITUAÇÃO',
+      'DESCRIÇÃO / OBSERVAÇÃO',
+      'DIAS / MINUTOS',
+      'RESPONSÁVEL',
+      'ANEXOS'
+    ];
+    const lines: string[] = [headers.join(';')];
+    const clean = (v?: string | number | null) =>
+      `"${String(v ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
+
+    const opById = new Map(operators.map(o => [o.id, o]));
+    const scopedOpIds = new Set(exportOperators.map(o => o.id));
+    const supLower = selectedExportSupervisor.toLowerCase().trim();
+    const isAll = selectedExportSupervisor === 'todos';
+
+    // 1. Medidas & Histórico do operador
+    Object.entries(operatorHistory || {}).forEach(([opId, events]) => {
+      if (!scopedOpIds.has(opId) || !Array.isArray(events)) return;
+      const op = opById.get(opId);
+      events.forEach(ev => {
+        const tipo =
+          ev.category === 'pedagogico'
+            ? ev.measureType || 'medida'
+            : ev.category === 'horario'
+            ? `horario (${ev.fromSchedule || ''} -> ${ev.toSchedule || ''})`
+            : `transferencia (${ev.fromSupervisor || ''} -> ${ev.toSupervisor || ''})`;
+        const anexos = (ev.attachments || []).map(a => a.name).join(', ');
+        lines.push(
+          [
+            clean(ev.category),
+            clean(new Date(ev.dateTime).toLocaleString('pt-BR')),
+            clean(op?.nome || ev.operatorId),
+            clean(op?.supervisor || selectedExportSupervisor),
+            clean(tipo),
+            clean(ev.reason),
+            clean(ev.description),
+            clean(ev.suspensionDays ? `${ev.suspensionDays}d` : ''),
+            clean(ev.appliedBy),
+            clean(anexos)
+          ].join(';')
+        );
+      });
+    });
+
+    // 2. Acompanhamentos de Atrasos
+    (delayFollowUps || []).forEach(rec => {
+      if (operation && rec.operacaoId !== operation.id) return;
+      if (!isAll && !scopedOpIds.has(rec.operatorId) && rec.supervisor.toLowerCase().trim() !== supLower) {
+        return;
+      }
+      const anexos = (rec.attachments || []).map(a => a.name).join(', ');
+      lines.push(
+        [
+          clean('acompanhamento_atraso'),
+          clean(rec.occurrenceDate),
+          clean(rec.operatorName),
+          clean(rec.supervisor),
+          clean(rec.actionType),
+          clean(`${rec.justificationStatus} · ${rec.delayReason}`),
+          clean([rec.feedbackSummary, rec.supervisorNotes].filter(Boolean).join(' | ')),
+          clean(`${rec.delayMinutes}m atraso${rec.suspensionDays ? ` · ${rec.suspensionDays}d susp.` : ''}`),
+          clean(rec.supervisor),
+          clean(anexos)
+        ].join(';')
+      );
+    });
+
+    // 3. Apontamentos modificados no período (faltas, atrasos, abonos, pausas, observações)
+    exportOperators.forEach(op => {
+      const data = monthlyData[op.id] || { operatorId: op.id, dias: [] };
+      const recordMap = new Map(
+        data.dias.map(item => [getSlotKey(item.sourceMonthKey || selectedMonthKey, item.dia), item])
+      );
+      displayedSlots.forEach(slot => {
+        const rec = recordMap.get(slot.key);
+        if (!rec) return;
+        const obs = (rec.motivoObservacao || '').trim();
+        const hasBreak = Boolean(
+          (rec.pausas?.descanso1 && rec.pausas.descanso1.status !== 'pendente') ||
+            (rec.pausas?.lanche && rec.pausas.lanche.status !== 'pendente') ||
+            (rec.pausas?.descanso2 && rec.pausas.descanso2.status !== 'pendente')
+        );
+        if (rec.status === 'dia ok' && rec.atraso === 0 && !rec.abonoMin && !obs && !hasBreak) {
+          return;
+        }
+        const minsInfo =
+          rec.status === 'dia ok/atraso'
+            ? `${rec.atraso}m atraso`
+            : rec.abonoMin
+            ? `${rec.abonoMin}m abono/BH`
+            : '';
+        lines.push(
+          [
+            clean('apontamento_diario'),
+            clean(slot.fullLabel),
+            clean(op.nome),
+            clean(op.supervisor),
+            clean(rec.status),
+            clean(obs || 'Apontamento registrado'),
+            clean(
+              hasBreak
+                ? `Pausas: D1=${rec.pausas?.descanso1?.status || 'pend.'}, L=${rec.pausas?.lanche?.status || 'pend.'}, D2=${rec.pausas?.descanso2?.status || 'pend.'}`
+                : ''
+            ),
+            clean(minsInfo),
+            clean(op.supervisor),
+            clean('')
+          ].join(';')
+        );
+      });
+    });
+
+    return lines.join('\n');
   };
 
   // Download CSV trigger
@@ -432,6 +666,74 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
     const link = document.createElement('a');
     link.href = url;
     link.setAttribute('download', `backup_completo_wfm_${new Date().toISOString().slice(0, 10)}.json`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Supervisor Scoped Backup JSON (supervisor-v2)
+  const handleDownloadSupervisorJsonBackup = () => {
+    if (selectedExportSupervisor === 'todos') return;
+    const opIds = new Set(exportOperators.map(o => o.id));
+    const supLower = selectedExportSupervisor.toLowerCase().trim();
+
+    const scopedMonthlyByMonth: Record<string, Record<string, OperatorMonthlyData>> = {};
+    Object.entries(fullMonthlyDataMap).forEach(([mKey, monthMap]) => {
+      const filteredMap: Record<string, OperatorMonthlyData> = {};
+      Object.entries(monthMap || {}).forEach(([opId, opData]) => {
+        if (opIds.has(opId)) filteredMap[opId] = opData;
+      });
+      if (Object.keys(filteredMap).length > 0) {
+        scopedMonthlyByMonth[mKey] = filteredMap;
+      }
+    });
+
+    const scopedHistory: Record<string, OperatorHistoryEvent[]> = {};
+    Object.entries(operatorHistory || {}).forEach(([opId, evs]) => {
+      if (opIds.has(opId) && Array.isArray(evs)) {
+        scopedHistory[opId] = evs;
+      }
+    });
+
+    const scopedFollowUps = (delayFollowUps || []).filter(rec => {
+      if (operation && rec.operacaoId !== operation.id) return false;
+      return opIds.has(rec.operatorId) || rec.supervisor.toLowerCase().trim() === supLower;
+    });
+
+    const scopedTransfers = (transferRequests || []).filter(t => {
+      if (operation && t.operacaoId !== operation.id) return false;
+      return (
+        opIds.has(t.operatorId) ||
+        t.fromSupervisor.toLowerCase().trim() === supLower ||
+        t.toSupervisor.toLowerCase().trim() === supLower
+      );
+    });
+
+    const payload: SupervisorBackupPayload = {
+      kind: 'supervisor-v2',
+      version: 2,
+      app: 'jsd-wfm-abs',
+      exportedAt: new Date().toISOString(),
+      operationId: operation?.id || selectedOperationId || 'caern',
+      operationName: operation?.nome || 'Operação',
+      supervisorName: selectedExportSupervisor,
+      selectedMonthKey,
+      operators: exportOperators,
+      monthlyDataByMonth: scopedMonthlyByMonth,
+      operatorHistory: scopedHistory,
+      transferRequests: scopedTransfers,
+      delayFollowUps: scopedFollowUps
+    };
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute(
+      'download',
+      `backup_supervisor${supSlug}_${new Date().toISOString().slice(0, 10)}.json`
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -484,6 +786,49 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
       if (lowerName.endsWith('.json')) {
         const text = await file.text();
         const parsed = JSON.parse(text);
+
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          parsed.kind === 'supervisor-v2' &&
+          Array.isArray(parsed.operators) &&
+          parsed.monthlyDataByMonth &&
+          typeof parsed.monthlyDataByMonth === 'object'
+        ) {
+          const supPayload: SupervisorBackupPayload = {
+            kind: 'supervisor-v2',
+            version: 2,
+            app: parsed.app,
+            exportedAt: parsed.exportedAt || new Date().toISOString(),
+            operationId: parsed.operationId || operation?.id || 'caern',
+            operationName: parsed.operationName || operation?.nome || 'Operação',
+            supervisorName: parsed.supervisorName || 'Supervisor',
+            selectedMonthKey: parsed.selectedMonthKey,
+            operators: parsed.operators,
+            monthlyDataByMonth: parsed.monthlyDataByMonth,
+            operatorHistory: parsed.operatorHistory || {},
+            transferRequests: Array.isArray(parsed.transferRequests) ? parsed.transferRequests : [],
+            delayFollowUps: Array.isArray(parsed.delayFollowUps) ? parsed.delayFollowUps : []
+          };
+          const histCount = Object.values(supPayload.operatorHistory || {}).reduce(
+            (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+            0
+          );
+          setParsedPreview({
+            kind: 'supervisor-v2',
+            fileName: file.name,
+            exportedAt: supPayload.exportedAt,
+            supervisorName: supPayload.supervisorName,
+            operationName: supPayload.operationName,
+            operatorsCount: supPayload.operators.length,
+            monthsCount: Object.keys(supPayload.monthlyDataByMonth).length,
+            historyEventsCount: histCount,
+            transfersCount: (supPayload.transferRequests || []).length,
+            delayFollowUpsCount: (supPayload.delayFollowUps || []).length,
+            payload: supPayload
+          });
+          return;
+        }
 
         if (
           parsed &&
@@ -583,10 +928,11 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
         const matchedOps = new Set<string>();
         let updatedDaysCount = 0;
 
-        // Detect BASE_APONTAMENTOS columns: <prefix>_STATUS and <prefix>_ATRASO_OU_ABONO
+        // Detect BASE_APONTAMENTOS columns: <prefix>_STATUS, <prefix>_ATRASO_OU_ABONO and optional <prefix>_MOTIVO_OBS
         const statusCols: Array<{
           statusIdx: number;
           valIdx: number;
+          obsIdx: number;
           dia: number;
           monthKey: string;
         }> = [];
@@ -598,7 +944,10 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
               const valIdx = headers.findIndex(
                 (hh, j) => j > idx && hh.startsWith(`${prefix}_`) && hh.includes('ATRASO')
               );
-              statusCols.push({ statusIdx: idx, valIdx, dia: slot.dia, monthKey: slot.monthKey });
+              const obsIdx = headers.findIndex(
+                (hh, j) => j > idx && hh === `${prefix}_MOTIVO_OBS`
+              );
+              statusCols.push({ statusIdx: idx, valIdx, obsIdx, dia: slot.dia, monthKey: slot.monthKey });
             }
           }
         });
@@ -615,15 +964,17 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
           matchedOps.add(op.id);
 
           if (statusCols.length > 0) {
-            statusCols.forEach(({ statusIdx, valIdx, dia, monthKey }) => {
+            statusCols.forEach(({ statusIdx, valIdx, obsIdx, dia, monthKey }) => {
               const rawStatus = (cols[statusIdx] || '').toLowerCase().trim() as StatusType;
               if (!VALID_STATUSES.has(rawStatus)) return;
               const numVal = valIdx >= 0 ? Math.max(0, parseInt(cols[valIdx] || '0', 10) || 0) : 0;
+              const obsText = obsIdx >= 0 ? (cols[obsIdx] || '').trim() : '';
               const rec: DayRecord = {
                 dia,
                 status: rawStatus,
                 atraso: rawStatus === 'dia ok/atraso' ? numVal : 0,
                 ...(rawStatus === 'abono' || rawStatus === 'abono_legal' ? { abonoMin: numVal } : {}),
+                ...(obsText ? { motivoObservacao: obsText } : {}),
                 sourceMonthKey: monthKey
               };
               if (!dayUpdatesByMonth[monthKey]) dayUpdatesByMonth[monthKey] = {};
@@ -866,6 +1217,12 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
       return;
     }
 
+    if (parsedPreview.kind === 'supervisor-v2' && onRestoreSupervisorBackup) {
+      onRestoreSupervisorBackup(parsedPreview.payload);
+      onClose();
+      return;
+    }
+
     if (parsedPreview.kind === 'legacy-v1' && onImportData) {
       onImportData(
         parsedPreview.operators,
@@ -942,15 +1299,48 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
         <div className="p-6 overflow-y-auto">
           {activeModalTab === 'export' ? (
             <div className="space-y-4">
-              {/* Card 0: Relatório Gerencial XLSX */}
+              {/* Filtro por Supervisor para Extração */}
+              <div className="bg-slate-50 dark:bg-slate-800/70 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-[#006772] dark:text-[#2dd4bf] shrink-0" />
+                  <div>
+                    <label
+                      htmlFor="export-supervisor-filter"
+                      className="text-xs font-bold text-slate-900 dark:text-slate-100 block"
+                    >
+                      Filtrar Extração por Supervisor
+                    </label>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {exportOperators.length} colaborador(es) · {scopedCounts.historyCount} medida(s)/histórico · {scopedCounts.followUpsCount} acomp. atrasos
+                    </span>
+                  </div>
+                </div>
+                <select
+                  id="export-supervisor-filter"
+                  value={selectedExportSupervisor}
+                  onChange={(e) => setSelectedExportSupervisor(e.target.value)}
+                  className="h-9 px-3 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-[#006772]/30 cursor-pointer sm:min-w-[260px]"
+                >
+                  <option value="todos">
+                    Todos os Supervisores — Operação Completa ({operators.length})
+                  </option>
+                  {availableSupervisors.map(sup => (
+                    <option key={sup} value={sup}>
+                      Sup: {sup} ({supervisorCounts[sup.toLowerCase().trim()] || 0})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Card 0: Relatório Gerencial XLSX Completo */}
               <div className="bg-teal-50/60 dark:bg-teal-950/30 p-4 rounded-xl border border-teal-200 dark:border-teal-800/70 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Relatório Gerencial XLSX · {operation?.nome || 'Operação'} ({periodSummaryLabel || monthLabel})
+                      Relatório Completo XLSX · {selectedExportSupervisor === 'todos' ? (operation?.nome || 'Operação') : `Sup: ${selectedExportSupervisor}`} ({periodSummaryLabel || monthLabel})
                     </h4>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                      Planilha organizada em abas com cores personalizadas, Base Matriz e Pausas NR-17.
+                      Extração integral em abas: Resumo, Colaboradores, Base Matriz, Apontamentos Detalhados (com Motivo/Obs.), Pausas NR-17, Medidas Aplicadas, Acomp. Atrasos e Transferências.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -995,13 +1385,17 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                           selectedMonthKey,
                           periodSummaryLabel,
                           periodSlots: selectedPeriod ? displayedSlots : undefined,
-                          styleConfig: excelStyle
+                          styleConfig: excelStyle,
+                          supervisorFilter: selectedExportSupervisor !== 'todos' ? selectedExportSupervisor : undefined,
+                          operatorHistory,
+                          delayFollowUps,
+                          transferRequests
                         });
                       }}
                       className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#005059] hover:bg-[#003e45] rounded-lg transition-colors shadow-2xs cursor-pointer"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5 text-[#f0ad35]" />
-                      <span>Baixar XLSX</span>
+                      <span>Baixar XLSX Completo</span>
                     </button>
                   </div>
                 </div>
@@ -1021,7 +1415,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
               <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Aba 1: OPERADORES ({operators.length} Colaboradores · {monthLabel})
+                    Aba 1: OPERADORES ({exportOperators.length} Colaboradores · {monthLabel})
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Nome, Supervisor, Horários, Minutos Perdidos, Escalados e ABS Mensal.
@@ -1038,7 +1432,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDownloadCsv(generateOperadoresCsv(), `OPERADORES_ABS_WFM_${selectedMonthKey}.csv`)}
+                    onClick={() => handleDownloadCsv(generateOperadoresCsv(), `OPERADORES_ABS_WFM${supSlug}_${selectedMonthKey}.csv`)}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors shadow-2xs cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -1051,10 +1445,10 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
               <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Aba 3: BASE_APONTAMENTOS (Matriz {displayedSlots.length} Dias · {periodSummaryLabel || monthLabel})
+                    Aba 3: BASE_APONTAMENTOS & MOTIVOS (Matriz {displayedSlots.length} Dias · {periodSummaryLabel || monthLabel})
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Histórico diário completo de todos os {operators.length} colaboradores ({isCrossMonth ? `${displayedSlots[0]?.shortLabel} a ${displayedSlots[displayedSlots.length - 1]?.shortLabel}` : `D1 a D${displayedSlots.length}`}).
+                    Histórico diário com status, atrasos/abonos e Motivo/Obs. dos {exportOperators.length} colaboradores ({isCrossMonth ? `${displayedSlots[0]?.shortLabel} a ${displayedSlots[displayedSlots.length - 1]?.shortLabel}` : `D1 a D${displayedSlots.length}`}).
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -1068,7 +1462,7 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDownloadCsv(generateBaseApontamentosCsv(), `BASE_APONTAMENTOS_WFM_${selectedMonthKey}.csv`)}
+                    onClick={() => handleDownloadCsv(generateBaseApontamentosCsv(), `BASE_APONTAMENTOS_WFM${supSlug}_${selectedMonthKey}.csv`)}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors shadow-2xs cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -1077,27 +1471,72 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                 </div>
               </div>
 
-              {/* Card 3: Backup Completo Geral JSON */}
+              {/* Card 3: Medidas Aplicadas, Acompanhamentos & Alterações */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <ClipboardList className="w-4 h-4 text-[#006772] dark:text-[#2dd4bf]" />
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Medidas Aplicadas, Acompanhamentos & Alterações ({exportOperators.length} Colab.)
+                    </h4>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Feedbacks, advertências, suspensões, mudanças de horário, transferências, acomp. de atrasos e apontamentos alterados.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyToClipboard(generateMedidasAlteracoesCsv(), 'medidas')}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    {copiedType === 'medidas' ? <Check className="w-3.5 h-3.5 text-[#006772]" /> : <Copy className="w-3.5 h-3.5 text-slate-500" />}
+                    <span>{copiedType === 'medidas' ? 'Copiado!' : 'Copiar p/ Sheets'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCsv(generateMedidasAlteracoesCsv(), `MEDIDAS_E_ALTERACOES_WFM${supSlug}_${selectedMonthKey}.csv`)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#006772] hover:bg-[#005059] rounded-lg transition-colors shadow-2xs cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Card 4: Backup Completo / Supervisor JSON */}
               <div className="bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-xl border border-amber-200 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-1.5">
                     <FileJson className="w-4 h-4 text-[#d89627]" />
                     <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Backup Completo do Sistema (JSON)
+                      Backup do Sistema para Restauração (JSON)
                     </h4>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Salva 100% dos seus dados: {fullOperationsList.length} operação(ões), {fullOperatorsList.length} colaboradores, {totalMonthsStored} competência(s), pausas NR-17, acompanhamentos de atrasos e documentos anexados.
+                    Salva 100% dos dados com anexos ({fullOperationsList.length} operação(ões), {fullOperatorsList.length} colaboradores, {totalMonthsStored} competência(s), medidas e documentos) para recarregar sem perdas.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleDownloadJsonBackup}
-                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#d89627] hover:bg-[#b87b18] rounded-lg transition-colors shadow-2xs shrink-0 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Baixar JSON Completo</span>
-                </button>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  {selectedExportSupervisor !== 'todos' && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadSupervisorJsonBackup}
+                      className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#92400E] dark:text-amber-200 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 hover:bg-amber-100/70 dark:hover:bg-amber-950/60 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>JSON do Supervisor</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadJsonBackup}
+                    className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#d89627] hover:bg-[#b87b18] rounded-lg transition-colors shadow-2xs cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar JSON Completo</span>
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
@@ -1184,6 +1623,8 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                     <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-700 text-[#006772] dark:text-[#2dd4bf]">
                       {parsedPreview.kind === 'full-v2'
                         ? 'Backup Completo JSON'
+                        : parsedPreview.kind === 'supervisor-v2'
+                        ? `Backup Supervisor · ${parsedPreview.supervisorName}`
                         : parsedPreview.kind === 'legacy-v1'
                         ? 'Backup JSON'
                         : `Planilha ${parsedPreview.sourceFormat}`}
@@ -1212,6 +1653,35 @@ export const ExportImportModal: React.FC<ExportImportModalProps> = ({
                       </div>
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
                         <span className="text-slate-500 block">Históricos / Acomp.</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.historyEventsCount + parsedPreview.transfersCount + parsedPreview.delayFollowUpsCount}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {parsedPreview.kind === 'supervisor-v2' && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Operação</span>
+                        <span className="font-bold text-slate-900 dark:text-slate-100 truncate block">
+                          {parsedPreview.operationName}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Colaboradores</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.operatorsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Meses Salvos</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                          {parsedPreview.monthsCount}
+                        </span>
+                      </div>
+                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-teal-100 dark:border-teal-900">
+                        <span className="text-slate-500 block">Medidas / Acomp.</span>
                         <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
                           {parsedPreview.historyEventsCount + parsedPreview.transfersCount + parsedPreview.delayFollowUpsCount}
                         </span>
