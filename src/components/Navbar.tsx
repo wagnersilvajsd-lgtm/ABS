@@ -31,6 +31,7 @@ interface NavbarProps {
     | 'abs-operador'
     | 'operadores'
     | 'base-apontamentos'
+    | 'pausas'
     | 'acompanhamento-atrasos'
     | 'painel-wfm';
   setActiveTab: (
@@ -39,6 +40,7 @@ interface NavbarProps {
       | 'abs-operador'
       | 'operadores'
       | 'base-apontamentos'
+      | 'pausas'
       | 'acompanhamento-atrasos'
       | 'painel-wfm'
   ) => void;
@@ -73,6 +75,7 @@ const NAV_ITEMS: Array<{
   { id: 'abs-operador', label: 'ABS Operador' },
   { id: 'operadores', label: 'Operadores' },
   { id: 'base-apontamentos', label: 'Base Matriz' },
+  { id: 'pausas', label: 'Pausas' },
   { id: 'acompanhamento-atrasos', label: 'Acomp. Atrasos' },
   { id: 'painel-wfm', label: 'Painel WFM' }
 ];
@@ -112,7 +115,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 transition-colors">
       {/* Primary Top Bar: Strictly 3 Symmetrical Zones */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-8 h-16">
+        <div className="flex items-center justify-between gap-4 lg:gap-6 h-16">
           {/* Zone 1: Clean Single-Line Brand Wordmark */}
           <button
             type="button"
@@ -131,7 +134,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Zone 2: Clean Typographic Navigation Links */}
-          <nav className="hidden md:flex items-center gap-4 lg:gap-5 h-full">
+          <nav className="hidden md:flex items-center gap-3 lg:gap-4 h-full">
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
               return (

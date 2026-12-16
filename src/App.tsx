@@ -51,6 +51,7 @@ import { OperacoesView } from './components/OperacoesView';
 import { AbsOperatorView } from './components/AbsOperatorView';
 import { OperatorsListView } from './components/OperatorsListView';
 import { BaseApontamentosView } from './components/BaseApontamentosView';
+import { PausasView } from './components/PausasView';
 import { DelayFollowUpView } from './components/DelayFollowUpView';
 import { WfmDashboardView } from './components/WfmDashboardView';
 import {
@@ -110,6 +111,7 @@ export default function App() {
     | 'abs-operador'
     | 'operadores'
     | 'base-apontamentos'
+    | 'pausas'
     | 'acompanhamento-atrasos'
     | 'painel-wfm'
   >('operacoes');
@@ -1977,6 +1979,22 @@ export default function App() {
             onToggleWide={() => setIsMatrixWide(w => !w)}
             contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
             activeSupervisorView={activeSupervisorView}
+            onOpenPontomaisImport={openPontomaisModal}
+          />
+        )}
+
+        {activeTab === 'pausas' && (
+          <PausasView
+            operation={activeOperation}
+            operators={activeOperationOperators}
+            monthlyData={filteredMonthlyData}
+            selectedMonthKey={selectedMonthKey}
+            selectedPeriod={selectedPeriod}
+            activeSupervisorView={activeSupervisorView}
+            contabilizarAbsPausa={Boolean(activeOperation?.contabilizarAbsPausa)}
+            onUpdateDays={handleUpdateDays}
+            onUpdateOperatorPausas={handleUpdateOperatorPausas}
+            onSelectOperatorForAudit={handleSelectOperatorForAudit}
             onOpenPontomaisImport={openPontomaisModal}
           />
         )}
